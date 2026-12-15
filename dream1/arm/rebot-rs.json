@@ -1,0 +1,33 @@
+{
+  "urdf": "rebot-rs.urdf",
+  "base": "base_link",
+  "flange": "gripper_end",
+  "tcp": [
+    -0.02,
+    0.0,
+    0.0
+  ],
+  "approach": [
+    1.0,
+    0.0,
+    0.0
+  ],
+  "jaw": [
+    0.0,
+    1.0,
+    0.0
+  ],
+  "rest": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "tcp_calibration": {
+    "status": "calibrated",
+    "at": "2026-12-15T03:35:43+00:00",
+    "digest": "f2620ba26c63857a"
+  }
+}
