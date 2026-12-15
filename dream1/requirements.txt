@@ -1,0 +1,6 @@
+dreamlabs==1.0.60
+dreamlabs-client==1.1.22
+mujoco==4.1.0
+numpy
+opencv-python
+pillow
