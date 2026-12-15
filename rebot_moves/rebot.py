@@ -77,6 +77,7 @@ def move_body(targets, v, r):
 class Robot:
     def __init__(self, url=DEFAULT_URL, moves=None):
         self.url, self.moves = url.rstrip("/"), moves or load_moves()
+        self.halt = False  # 다른 스레드가 세우면 움직이던 것을 바로 그만둔다
 
     # ---- API 한 번씩 부르기
     def _call(self, path, body=None):
@@ -121,6 +122,12 @@ class Robot:
             x = k / n
             plan.append([a + (b - a) * (3 * x * x - 2 * x**3) for a, b in zip(now, goal)] + [now[6]])
         self._stream(plan, now, s["speed"])
+        for _ in range(60):  # 명령은 다 보냈어도 팔이 늦게 따라올 수 있다. 멎은 뒤에 도착을 확인한다
+            if self.halt:
+                raise RobotError("정지했습니다")
+            if not self.state()["moving"]:
+                return
+            time.sleep(0.1)
 
     def ready(self, confirmed=False):
         """켜기: 토크를 켜고 접은 자세에서 대기(initial) 자세로 편다. 이미 대기 자세면 그대로 둔다."""
@@ -156,8 +163,10 @@ class Robot:
             self._travel(rest)
         time.sleep(0.5)
         s = self.state()
-        if s["status"] != "enabled" or s["moving"] or not self._near(s, rest, 4):
+        if s["status"] != "enabled" or s["moving"] or not self._near(s, rest, 6 if s["mode"] == "sim" else 4):  # 시뮬레이션 모델은 J3 이 4.3도에서 걸린다
             raise RobotError("제대로 접히지 않아 토크를 끄지 않았습니다. 힘이 들어간 채입니다. 걸린 것이 없는지 보고 다시 하세요")
+        if self.halt:
+            raise RobotError("정지해서 토크를 끄지 않았습니다. 힘이 들어간 채입니다")
         self._call("/api/disable", {})
         time.sleep(0.8)
         s = self.state()
@@ -225,6 +234,8 @@ class Robot:
 
     def _watch(self, sent):
         """보내기 직전마다 본다. 사람이 멈췄거나 다른 명령이 들어왔으면 그쪽이 먼저다."""
+        if self.halt:
+            raise RobotError("정지했습니다")
         s = self.state()
         if s["status"] != "enabled":
             raise RobotError(f"토크가 꺼져 그만둡니다({s['status']}). {s['message']}")

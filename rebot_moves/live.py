@@ -66,10 +66,13 @@ class Live:
                 self._go_home(30)
 
     def stop(self):
-        self.stopped = True  # 보내는 쪽이 이것부터 본다
-        with self.lock:
-            self.job = self.playing = None
-            self.robot.hold()
+        self.stopped = self.robot.halt = True  # 보내는 쪽이 이것부터 본다
+        try:
+            self.robot.hold()  # 기다리지 않고 먼저 세운다
+        finally:
+            with self.lock:  # 그 사이에 나간 명령이 있었을 수 있으니 한 번 더
+                self.job = self.playing = None
+                self.robot.hold()
 
     def home(self, timeout=20.0):
         """초기 자세로 돌아간다. 정지 뒤에 다시 시작하는 방법이기도 하다."""
@@ -77,8 +80,8 @@ class Live:
             self._allowed(self.robot.state())
             self.job = self.playing = None
             before = self.robot.state()["speed"]
+            self.stopped = self.robot.halt = False
             self._go_home(40)
-            self.stopped = False
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             time.sleep(0.1)
@@ -164,6 +167,7 @@ class Live:
                             return
                         s, home = self.robot.state(), self.robot.initial()
                         nxt = name if time.monotonic() < loop else "_home"
+                        self._allowed(s)  # 되풀이하는 동안 허락한 시간이 지났을 수 있다
                         real = s["mode"] != "sim"
                         size, pace = (REAL_SIZE, REAL_PACE) if real else (1.0, 1.0)
                         job = self.job = (nxt, self.robot._plan(nxt, s, home, size, pace, not real, self.now), loop if nxt == name else 0)
