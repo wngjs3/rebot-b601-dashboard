@@ -1,0 +1,4 @@
+{
+  "checkpoint": "dreamlabs/dream-1-beta",
+  "ik": {"arm": "<Dream 문서의 arm file 경로 또는 내장 팔 이름>", "head": "eef"}
+}

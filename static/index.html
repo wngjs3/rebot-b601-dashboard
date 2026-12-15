@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>reBot B601-RS 대시보드</title>
+<style>
+  :root { --bg:#0f1216; --panel:#181d24; --line:#2a323d; --text:#e6eaf0; --dim:#8a96a6;
+          --ok:#3ddc84; --warn:#ffb020; --bad:#ff4d4f; --accent:#4da3ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system, "Apple SD Gothic Neo", sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0 8px 0 0; }
+  .pill { padding:4px 10px; border-radius:999px; background:var(--panel); border:1px solid var(--line); font-size:12px; white-space:nowrap; }
+  .pill b { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; background:var(--dim); }
+  .pill.ok b { background:var(--ok); } .pill.warn b { background:var(--warn); } .pill.bad b { background:var(--bad); }
+  #estop { margin-left:auto; background:var(--bad); color:#fff; border:0; border-radius:10px; padding:12px 26px;
+           font-size:17px; font-weight:800; cursor:pointer; box-shadow:0 0 0 3px #ff4d4f44; }
+  #estop:active { transform:scale(.97); }
+  main { display:grid; grid-template-columns:minmax(320px,1fr) minmax(480px,1.25fr); gap:14px; padding:14px; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  h2 { font-size:13px; color:var(--dim); margin:0 0 10px; font-weight:600; letter-spacing:.04em; }
+  canvas { width:100%; height:420px; display:block; border-radius:8px; background:#0b0e12; cursor:grab; }
+  button { background:#232b36; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 12px; cursor:pointer; font:inherit; }
+  button:hover:not(:disabled) { border-color:var(--accent); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.primary { background:var(--accent); color:#06121f; border-color:var(--accent); font-weight:700; }
+  button.on { background:#143a25; border-color:var(--ok); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { padding:6px 6px; text-align:left; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  th { color:var(--dim); font-weight:500; font-size:12px; }
+  td.num { text-align:right; white-space:nowrap; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  input[type=number], input[type=text] { background:#0b0e12; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; font:inherit; }
+  input[type=number] { width:76px; text-align:right; }
+  .dim { color:var(--dim); font-size:12px; }
+  #msg { min-height:20px; color:var(--warn); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--dim); margin-right:6px; }
+  .dot.ok { background:var(--ok); }
+</style>
+</head>
+<body>
+<header>
+  <h1>reBot B601-RS</h1>
+  <span class="pill" id="p-conn"><b></b><span>연결 안 됨</span></span>
+  <span class="pill" id="p-power"><b></b><span>전원 —</span></span>
+  <span class="pill" id="p-torque"><b></b><span>토크 OFF</span></span>
+  <span class="pill" id="p-move"><b></b><span>정지</span></span>
+  <span class="dim" id="hz"></span>
+  <button id="estop" title="즉시 토크 해제 (팔이 중력으로 내려갈 수 있음)">비상 정지</button>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>현재 자세 (드래그로 회전) — <span style="color:#4da3ff">실측</span> / <span style="color:#ffb020">목표</span></h2>
+      <canvas id="view"></canvas>
+    </section>
+    <section style="margin-top:14px">
+      <h2>연결</h2>
+      <div class="row">
+        <button id="b-real">실제 로봇 연결</button>
+        <button id="b-sim">시뮬레이션 연결</button>
+        <button id="b-disc">연결 해제</button>
+        <label class="dim" id="simpower" hidden><input type="checkbox" id="c-simpower" checked> 시뮬 전원</label>
+      </div>
+      <div id="msg"></div>
+    </section>
+    <section style="margin-top:14px">
+      <h2>DREAM API (Dream Labs)</h2>
+      <div class="row">
+        <input type="text" id="d-prompt" placeholder="작업 지시 (예: pick up the red cube)" style="flex:1; min-width:180px">
+        <button id="d-start">정책 시작</button><button id="d-stop">정지</button>
+      </div>
+      <div class="dim" id="d-status">—</div>
+    </section>
+  </div>
+  <section>
+    <h2>조인트 제어</h2>
+    <div class="row">
+      <button id="b-on">토크 ON</button>
+      <button id="b-off">토크 OFF</button>
+      <span style="flex:1"></span>
+      <label class="dim">속도 제한 <input type="number" id="speed" min="1" step="1"> °/s</label>
+    </div>
+    <div class="row">
+      <button id="b-live">실시간 모드: OFF</button>
+      <button class="primary" id="b-go">시작 (목표로 이동)</button>
+      <button id="b-hold">정지 (Hold)</button>
+      <button id="b-copy">현재값 → 목표</button>
+      <button id="b-home">목표를 0°로</button>
+      <button id="b-init">초기 자세로 이동</button>
+      <button id="b-initsave">현재 자세를 초기값으로 저장</button>
+    </div>
+    <table>
+      <thead><tr><th>조인트</th><th class="num">현재</th><th style="width:44%">목표</th><th class="num">목표값</th><th class="num">속도</th><th class="num">토크</th><th class="num">온도</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p class="dim">실시간 모드 OFF: 슬라이더/숫자로 목표를 정한 뒤 「시작」을 누르면 이동합니다. ON: 슬라이더를 움직이는 즉시 로봇이 따라옵니다. 모든 이동은 조인트 한계와 속도 제한 안에서만 실행됩니다.</p>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let S = null, CFG = null, ws = null, live = false, goals = null, built = false;
+
+async function api(path, body) {
+  const r = await fetch(path, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { flash(j.detail || r.statusText); throw new Error(j.detail); }
+  return j;
+}
+let flashUntil = 0;
+function flash(t) { $('msg').textContent = t; flashUntil = Date.now() + 5000; }
+
+// ---- 조인트 표 ----
+function build() {
+  $('rows').innerHTML = S.joints.map((j, i) => `<tr>
+    <td><span class="dot" id="dot${i}"></span>${j.name}<div class="dim">ID ${j.motor_id} · ${j.model}</div></td>
+    <td class="num" id="pos${i}">—</td>
+    <td><input type="range" id="sl${i}" min="${j.min}" max="${j.max}" step="0.5"><div class="dim" style="display:flex;justify-content:space-between"><span>${j.min}°</span><span>${j.max}°</span></div></td>
+    <td class="num"><input type="number" id="nm${i}" min="${j.min}" max="${j.max}" step="0.5"></td>
+    <td class="num" id="vel${i}">—</td><td class="num" id="tq${i}">—</td><td class="num" id="tp${i}">—</td></tr>`).join('');
+  S.joints.forEach((j, i) => {
+    const set = v => {
+      v = Math.max(j.min, Math.min(j.max, +v || 0));
+      goals[i] = v; $('sl'+i).value = v; $('nm'+i).value = v;
+      if (live && ws && ws.readyState === 1) ws.send(JSON.stringify({ type:'jog', joint:i, deg:v }));
+    };
+    $('sl'+i).oninput = e => set(e.target.value);
+    $('nm'+i).onchange = e => set(e.target.value);
+  });
+  built = true;
+}
+function setGoals(vals) { goals = vals.slice(); goals.forEach((v, i) => { $('sl'+i).value = v; $('nm'+i).value = (+v).toFixed(1); }); }
+
+function pill(id, cls, text) { const e = $(id); e.className = 'pill ' + cls; e.lastChild.textContent = text; }
+const f = (v, d=1, u='') => v == null ? '—' : v.toFixed(d) + u;
+
+function render() {
+  if (!S) return;
+  if (!built) { goals = S.joints.map(j => j.pos ?? 0); build(); setGoals(goals); }
+  const st = S.status;
+  pill('p-conn', S.connected ? 'ok' : '', S.connected ? (S.mode === 'sim' ? '시뮬레이션 연결됨' : 'CAN 연결됨') : '연결 안 됨');
+  pill('p-power', !S.connected ? '' : S.powered ? 'ok' : 'warn', !S.connected ? '전원 —' : S.powered ? '모터 응답 중' : '전원 공급 대기');
+  pill('p-torque', S.enabled ? 'ok' : '', S.enabled ? '토크 ON' : '토크 OFF');
+  pill('p-move', S.moving ? 'warn' : '', S.moving ? '이동 중' : '정지');
+  $('hz').textContent = S.connected ? `루프 ${S.loop_hz} Hz` : '';
+  if (Date.now() > flashUntil) $('msg').textContent = S.message || '';
+  S.joints.forEach((j, i) => {
+    $('pos'+i).textContent = f(j.pos, 1, '°');
+    $('vel'+i).textContent = f(j.vel == null ? null : j.vel * 180 / Math.PI, 0, '°/s');
+    $('tq'+i).textContent = f(j.torque, 2, ' Nm');
+    $('tp'+i).textContent = f(j.temp, 0, '℃');
+    $('tp'+i).style.color = j.temp != null && j.temp >= CFG.temp_warn_c ? 'var(--bad)' : '';
+    $('dot'+i).className = 'dot' + (j.responding || (S.powered && j.pos != null) ? ' ok' : '');
+  });
+  // 토크 OFF 동안은 목표 슬라이더가 실측을 따라가게 해서, 토크 ON 직후 튀지 않게 한다
+  if (!S.enabled && S.powered && S.joints.every(j => j.pos != null)) setGoals(S.joints.map(j => j.pos));
+  if (document.activeElement !== $('speed')) $('speed').value = S.speed;
+  $('speed').max = S.max_speed;
+  $('b-on').disabled = st !== 'ready'; $('b-off').disabled = !S.enabled;
+  $('b-go').disabled = !S.enabled || live; $('b-hold').disabled = !S.enabled;
+  $('b-live').disabled = !S.enabled && !live;
+  $('b-init').disabled = !S.enabled || live; $('b-initsave').disabled = !S.powered;
+  $('b-disc').disabled = !S.connected; $('b-real').disabled = $('b-sim').disabled = S.connected;
+  $('simpower').hidden = S.mode !== 'sim';
+  if (!S.enabled && live) setLive(false);
+  draw();
+}
+function setLive(on) { live = on; $('b-live').textContent = '실시간 모드: ' + (on ? 'ON' : 'OFF'); $('b-live').className = on ? 'on' : ''; }
+
+// ---- 버튼 ----
+$('estop').onclick = () => { if (ws && ws.readyState === 1) ws.send('{"type":"estop"}'); api('/api/estop'); setLive(false); };
+$('b-real').onclick = () => api('/api/connect', { mode:'real' });
+$('b-sim').onclick = () => api('/api/connect', { mode:'sim' });
+$('b-disc').onclick = () => api('/api/disconnect');
+$('c-simpower').onchange = e => api('/api/sim/power', { on: e.target.checked });
+$('b-on').onclick = () => {
+  if (S.mode === 'real' && !confirm('토크를 켭니다.\n\n로봇 주변 1m 안에 사람·장애물이 없고, 팔이 고정되어 있으며, 비상 정지를 바로 누를 수 있습니까?')) return;
+  api('/api/enable', { confirm_safe:true });
+};
+$('b-off').onclick = () => { if (confirm('토크를 끄면 팔이 중력으로 내려갈 수 있습니다. 팔을 받치고 있습니까?')) { api('/api/disable'); setLive(false); } };
+$('b-go').onclick = () => api('/api/move', { targets: Object.fromEntries(goals.map((v, i) => [i, v])) });
+$('b-hold').onclick = () => { api('/api/hold'); setLive(false); };
+$('b-copy').onclick = () => setGoals(S.joints.map(j => j.pos ?? 0));
+$('b-home').onclick = () => setGoals(S.joints.map(j => Math.max(j.min, Math.min(j.max, 0))));
+$('b-init').onclick = async () => { const s = await api('/api/initial/go'); setGoals(s.joints.map(j => j.target)); };
+$('b-initsave').onclick = async () => { const r = await api('/api/initial/save'); flash('초기 자세 저장: ' + r.pose.join(', ')); };
+$('b-live').onclick = () => { if (!live) setGoals(S.joints.map(j => j.cmd)); setLive(!live); };
+$('speed').onchange = e => api('/api/speed', { speed: +e.target.value });
+$('d-start').onclick = async () => { await api('/api/dream/start', { prompt: $('d-prompt').value }); };
+$('d-stop').onclick = () => api('/api/dream/stop');
+setInterval(async () => {
+  const d = await fetch('/api/dream').then(r => r.json()).catch(() => null); if (!d) return;
+  const cams = Object.entries(d.cameras).map(([k, v]) => `${k}(${v}s 전)`).join(', ') || '없음';
+  $('d-status').textContent = `상태: ${d.running ? '실행 중' : d.message} · API 키 ${d.has_key ? '있음' : '없음'} · 정책 설정 ${d.has_policy ? '있음' : '없음'} · 카메라 ${cams} · 호출 ${d.calls}회`;
+}, 2000);
+
+// ---- 3D 시각화 (URDF 기구학으로 순기구학 계산) ----
+const mul = (A, B) => A.map((_, r) => B[0].map((_, c) => A[r][0]*B[0][c] + A[r][1]*B[1][c] + A[r][2]*B[2][c] + (c === 3 ? A[r][3] : 0))).concat([[0,0,0,1]]).slice(0, 3);
+const rot = (ax, a) => { const [x, y, z] = ax, c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+  return [[t*x*x+c, t*x*y-s*z, t*x*z+s*y, 0], [t*x*y+s*z, t*y*y+c, t*y*z-s*x, 0], [t*x*z-s*y, t*y*z+s*x, t*z*z+c, 0]]; };
+const trans = ([x, y, z]) => [[1,0,0,x],[0,1,0,y],[0,0,1,z]];
+function fk(deg) {
+  let T = trans([0,0,0]); const pts = [[0,0,0]];
+  CFG.kinematics.forEach((k, i) => {
+    T = mul(T, trans(k.xyz));
+    T = mul(mul(mul(T, rot([0,0,1], k.rpy[2])), rot([0,1,0], k.rpy[1])), rot([1,0,0], k.rpy[0]));
+    pts.push([T[0][3], T[1][3], T[2][3]]);
+    T = mul(T, rot(k.axis, (deg[i] || 0) * Math.PI / 180));
+  });
+  const E = mul(T, trans(CFG.tool.xyz));
+  pts.push([E[0][3], E[1][3], E[2][3]]);
+  return pts;
+}
+let yaw = -0.9, pitch = 0.45;
+const cv = $('view'), ctx = cv.getContext('2d');
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); cv.onpointermove = m => { yaw += m.movementX * 0.01; pitch = Math.max(-1.5, Math.min(1.5, pitch + m.movementY * 0.01)); draw(); }; };
+cv.onpointerup = () => cv.onpointermove = null;
+function proj([x, y, z], w, h) {
+  const X = x * Math.cos(yaw) - y * Math.sin(yaw), Y = x * Math.sin(yaw) + y * Math.cos(yaw);
+  const sc = Math.min(w, h) / 0.9;
+  return [w / 2 + X * sc, h * 0.78 - (z * Math.cos(pitch) + Y * Math.sin(pitch)) * sc];
+}
+function path(pts, w, h, color, lw, dots) {
+  const p = pts.map(q => proj(q, w, h));
+  ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.beginPath(); p.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke();
+  if (dots) p.forEach(([x, y], i) => { ctx.fillStyle = i === p.length - 1 ? '#3ddc84' : '#e6eaf0'; ctx.beginPath(); ctx.arc(x, y, i === p.length - 1 ? 6 : 4, 0, 7); ctx.fill(); });
+}
+function draw() {
+  if (!CFG) return;
+  const r = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * r) { cv.width = w * r; cv.height = h * r; }
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.clearRect(0, 0, w, h);
+  for (let g = -0.6; g <= 0.601; g += 0.1) { path([[g, -0.6, 0], [g, 0.6, 0]], w, h, '#1c232c', 1); path([[-0.6, g, 0], [0.6, g, 0]], w, h, '#1c232c', 1); }
+  path([[0,0,0],[0.15,0,0]], w, h, '#ff4d4f', 2); path([[0,0,0],[0,0.15,0]], w, h, '#3ddc84', 2); path([[0,0,0],[0,0,0.15]], w, h, '#4da3ff', 2);
+  if (!S || !S.joints.every(j => j.pos != null)) { ctx.fillStyle = '#8a96a6'; ctx.fillText(S && S.connected ? '전원 공급 대기 — 모터 응답을 기다리는 중' : '연결되지 않음', 14, 22); return; }
+  const tgt = S.enabled ? S.joints.map(j => j.target) : goals;
+  if (tgt) path(fk(tgt), w, h, '#ffb02088', 4);
+  path(fk(S.joints.map(j => j.pos)), w, h, '#4da3ff', 9, true);
+  const g = S.joints[6]; ctx.fillStyle = '#8a96a6';
+  ctx.fillText(`그리퍼 ${f(g.pos, 0, '°')} (${Math.round(100 * (g.pos - g.min) / (g.max - g.min))}% )`, 14, 22);
+}
+addEventListener('resize', draw);
+
+// ---- 시작 ----
+function open() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = e => { S = JSON.parse(e.data); render(); };
+  ws.onclose = () => { pill('p-conn', 'bad', '서버 연결 끊김'); setTimeout(open, 1000); };
+}
+fetch('/api/config').then(r => r.json()).then(c => { CFG = c; open(); });
+</script>
+</body>
+</html>
