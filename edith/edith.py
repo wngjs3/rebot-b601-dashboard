@@ -497,8 +497,8 @@ def handler(edith):
             try:
                 b = json.loads(raw or b"{}")
                 if self.path == "/act":
-                    still = edith.why_still() if b.get("check") else None  # 얼굴은 나오지만 팔은 못 움직이는 까닭
-                    return self.out({**edith.act(b["mood"], b.get("say"), b.get("move", True)), "still": still})
+                    r = edith.act(b["mood"], b.get("say"), b.get("move", True))  # 얼굴과 소리가 먼저다
+                    return self.out({**r, "still": edith.why_still() if b.get("check") else None})  # 팔이 못 움직이는 까닭
                 if self.path == "/look":
                     return self.out({"watching": edith.look(b.get("x"), b.get("y") or 0)})
                 if self.path == "/phase":
