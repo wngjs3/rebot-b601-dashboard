@@ -6,7 +6,7 @@ import mujoco
 import numpy as np
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
-import claude_drive as C  # noqa: E402
+import arm_drive as C  # noqa: E402
 from harness import arm_setup as A  # noqa: E402
 from harness.backends import sim  # noqa: E402
 from harness.gravity_b601rs import compensation_torques  # noqa: E402
