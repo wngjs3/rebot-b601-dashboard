@@ -132,7 +132,13 @@ def serve(tools, live, guide=GUIDE):
     for line in sys.stdin:
         if not line.strip():
             continue
-        m = json.loads(line)
+        try:
+            m = json.loads(line)
+            if not isinstance(m, dict):
+                raise ValueError("객체가 아님")
+        except ValueError:  # 깨진 줄 하나로 서버가 꺼지면 정지도 못 부른다
+            send({"id": None, "error": {"code": -32700, "message": "읽을 수 없는 요청입니다"}})
+            continue
         i, method, p = m.get("id"), m.get("method"), m.get("params") or {}
         if i is None:
             continue
