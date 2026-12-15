@@ -8,7 +8,27 @@ sys.path.insert(0,str(bridge.MOVES))
 from test_rebot import Fake, HOME
 
 
-def fixtures(moving):
+def thumbs_up(draw, i):
+    """Illustrated first-person hand, thumb held upright, slight camera drift."""
+    x=199+int(3*math.sin(i))
+    y=140+int(2*math.cos(i))
+    skin,edge="#e8ac82","#9b5a40"
+    draw.polygon([(x+23,y+47),(x+85,y+48),(412,352),(304,352)],
+                 fill=skin,outline=edge,width=2)
+    draw.rounded_rectangle((x-8,y-26,x+101,y+103),radius=38,fill=skin,outline=edge,width=2)
+    draw.rounded_rectangle((x+3,y-112,x+34,y+14),radius=16,fill=skin,outline=edge,width=2)
+    draw.rounded_rectangle((x+9,y-106,x+27,y-81),radius=8,fill="#f6caac")
+    draw.polygon([(x+4,y-42),(x+32,y-59),(x+75,y+20),(x+17,y+44)],
+                 fill=skin)
+    for j in range(4):
+        top=y-20+j*29
+        left=x-55+[4,0,4,16][j]
+        draw.rounded_rectangle((left,top,x+32-j*2,top+30),radius=14,fill=skin,outline=edge,width=2)
+        draw.arc((left+10,top+4,left+26,top+26),-65,65,fill="#c58664",width=2)
+    draw.arc((x+15,y-36,x+81,y+67),-49,80,fill="#be7d5a",width=3)
+
+
+def fixtures(moving, *, thumb=False):
     frames=[]
     for i in range(9):
         img=Image.new("RGB",(416,352),"#dfe8ee")
@@ -18,6 +38,12 @@ def fixtures(moving):
         draw.line((68,28,68,158),fill="white",width=4)
         draw.rectangle((290,55,406,166),fill="#393941")
         draw.rectangle((298,63,398,157),fill="#57708a")
+        if thumb:
+            thumbs_up(draw,i)
+            buf=io.BytesIO()
+            img.save(buf,"JPEG",quality=85)
+            frames.append(base64.b64encode(buf.getvalue()).decode())
+            continue
         a=math.radians(([0,-24,-38,-19,8,36,22,-10,-33][i] if moving else 0))
         def xy(x,y):
             return (int(208+x*math.cos(a)+y*math.sin(a)),int(276+x*math.sin(a)-y*math.cos(a)))

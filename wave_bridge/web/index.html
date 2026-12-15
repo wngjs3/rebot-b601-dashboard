@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>reBot · Wave Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">{"imports":{"three":"/three.module.min.js"}}</script>
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<svg class="sprites" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+<symbol id="glass" viewBox="0 0 24 24"><path d="m2 13 2-7 2-1m16 8-2-7-2-1M2 13q4-2 8 0v2a4 4 0 1 1-8 0zm12 0q4-2 8 0v2a4 4 0 1 1-8 0zm-4 1q2-2 4 0"/></symbol>
+<symbol id="cam" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="4"/><circle cx="12" cy="12" r="3.4"/></symbol>
+<symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zm-9 5 9 5 9-5m-9 5v10"/></symbol>
+<symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.4 9a2.7 2.7 0 1 1 4.2 2.3c-1.1.7-1.6 1.1-1.6 2.1m0 3h.01"/></symbol>
+<symbol id="box" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></symbol>
+<symbol id="rotate" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 6M4 5v6h6"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="M7 5v14l12-7Z" fill="currentColor"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
+<symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="spark" viewBox="0 0 24 24"><path d="M10 4c1 7 2 8 9 9-7 1-8 2-9 9-1-7-2-8-8-9 6-1 7-2 8-9zm8-2v6m-3-3h6"/></symbol>
+<symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12m0-12L6 18"/></symbol>
+<symbol id="link" viewBox="0 0 24 24"><path d="m9 15 6-6m-2-3 1-1a4 4 0 0 1 6 6l-3 3q-2 2-5 1m-1 3-1 1a4 4 0 0 1-6-6l3-3q2-2 5-1"/></symbol>
+</svg>
+<header>
+  <div class="brand"><svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#2b63f3"/><g stroke="white" stroke-width="3.8" stroke-linecap="round"><path d="m9 23 5-11 6 16 6-16 5 11" stroke-linejoin="round"/></g></svg>reBot <span>Wave Studio</span></div>
+  <div class="toolbar"><span id="network"><i></i>서버 연결 중</span><button class="plain" id="helpButton"><svg><use href="#help"/></svg>사용법</button></div>
+</header>
+<main>
+<section class="workspace">
+  <section id="stage" aria-label="3D 로봇 시뮬레이션">
+    <canvas id="arm" tabindex="0" aria-label="reBot 로봇팔 3D 모델. 드래그나 방향키로 회전하고 휠로 확대합니다."></canvas>
+    <div class="stageTitle"><h1>B601-RS</h1><span><i></i><span id="motion">모델 로딩 중</span></span></div>
+    <button class="square" id="expand" title="뷰어 확대" aria-label="뷰어 확대"><svg><use href="#box"/></svg></button>
+    <p id="loading">3D 모델을 불러오는 중…</p>
+    <div id="views">
+      <button title="축소" aria-label="축소" id="out"><svg><use href="#minus"/></svg></button>
+      <button title="확대" aria-label="확대" id="in"><svg><use href="#plus"/></svg></button>
+      <b></b><button title="기본 시점" aria-label="기본 시점" id="reset"><svg><use href="#rotate"/></svg></button>
+    </div>
+    <div id="viewLabel">드래그로 회전 · 스크롤로 확대</div>
+    <div id="sim"><svg><use href="#cube"/></svg>시뮬레이션</div>
+  </section>
+  <section class="telemetry">
+    <div class="strip"><h2><svg><use href="#pulse"/></svg>관절 각도</h2><span>실시간 · °</span></div>
+    <div id="joints"></div>
+  </section>
+</section>
+<aside>
+  <div class="strip"><h2>카메라 입력</h2><button id="disconnect" class="plain" hidden>연결 해제</button></div>
+  <div class="switch"><button id="meta" aria-pressed="true"><svg><use href="#glass"/></svg>Meta 안경</button><button id="webcam" aria-pressed="false"><svg><use href="#cam"/></svg>웹캠</button></div>
+  <div id="feed">
+    <img id="illustration" src="/glasses.svg" alt="">
+    <svg class="cameraPlaceholder" hidden id="cameraPlaceholder" aria-hidden="true" viewBox="0 0 150 98">
+      <g stroke="#8bb6f7" stroke-width="1.4">
+        <rect x="18" y="13" width="114" height="63" rx="25" fill="#253d62"/>
+        <rect x="22" y="17" width="106" height="55" rx="22" fill="#1b3050"/>
+        <circle cx="75" cy="44" r="22"/><circle cx="75" cy="44" r="16" fill="#294471"/>
+        <circle cx="75" cy="44" r="10"/><circle cx="70" cy="39" r="4" fill="#87bbff"/>
+        <path d="M56 76v8l-7 5h52l-7-5v-8"/><circle cx="111" cy="44" r="2" fill="#82addc"/>
+      </g>
+    </svg>
+    <video id="video" autoplay muted playsinline hidden></video><canvas id="shot" hidden aria-label="안경 영상과 손 관절 오버레이"></canvas>
+    <span id="feedState"><i></i><span>연결 대기</span></span>
+    <span id="feedName">Meta Ray-Ban Display</span><span id="frameNumber"></span>
+  </div>
+  <p id="hint" role="status">안경과 페어링한 iPhone을 Mac에 USB로 연결하세요.</p>
+  <button id="primary" class="primary"><svg><use href="#link"/></svg><span>안경 연결</span></button>
+  <div class="strip analysis"><h2>인식 및 동작</h2><span id="count">인사 0 · 끄덕임 0</span></div>
+  <div class="row"><span class="rowicon"><svg><use href="#spark"/></svg></span><div>Astra 6.3<small>손 흔들기 · 엄지척</small></div><output id="decision">입력 대기</output></div>
+  <div class="row"><span class="rowicon"><svg><use href="#cube"/></svg></span><div>reBot MCP<small>3D 동작</small></div><output id="mcp">연결 중</output></div>
+  <div class="previews">
+    <button id="preview" class="preview" disabled><svg><use href="#play"/></svg><span>인사 미리보기</span></button>
+    <button id="nod" class="preview" disabled><svg><use href="#play"/></svg><span>끄덕임 미리보기</span></button>
+  </div>
+  <p id="notice" aria-live="polite">카메라와 API 없이 인사 동작을 확인합니다.</p>
+</aside>
+</main>
+<dialog id="pair">
+  <h2>Meta 안경 연결</h2>
+  <p>USB로 연결된 iPhone에서 Kinelo AR HUD를 다시 엽니다. 기존 녹화가 있다면 먼저 끝내세요.</p>
+  <p>같은 Wi-Fi에서 안경 카메라를 시작하면 자동 감지가 켜집니다. 손이 보이거나 움직임이 이어지면 사진 9장을 Astra에 전송하며 최대 10회 API 비용이 발생할 수 있습니다. 주변 촬영 동의를 확인하세요.</p>
+  <form method="dialog"><button value="cancel" class="plain">취소</button><button id="launchPhone" type="button" class="primary">iPhone 앱 열기</button></form>
+</dialog>
+<dialog id="guide">
+  <div class="strip"><h2>손동작으로 로봇과 소통하기</h2><button class="plain" aria-label="닫기" id="dismiss"><svg><use href="#close"/></svg></button></div>
+  <p><strong>Meta 안경</strong> · 오늘 설치한 Kinelo AR HUD 앱이 필요합니다. iPhone과 Mac을 같은 Wi-Fi에 두고 USB로 연결하세요. 안경 연결 버튼은 해당 iPhone 앱을 다시 엽니다.</p>
+  <p>iPhone에서 ‘카메라 및 자동 감지 시작’을 한 번 누르고 앱을 열어 두세요. 엄지만 위로 2초간 들면 로봇이 끄덕이고, 손을 펴고 좌우로 흔들면 인사합니다. 동작 후 손을 화면 밖으로 내리세요. 노란색은 엄지, 민트색은 나머지 관절입니다. 실시간 영상은 iPhone에, 전송한 9장은 이 화면에 표시됩니다. ‘미리보기 종료’로 감지를 끕니다.</p>
+  <p><strong>웹캠</strong> · 카메라를 켜고 ‘인사 감지 시작’을 누르면 같은 방식으로 손동작을 판정합니다.</p>
+  <p>감지 한 번에 사진 9장을 Astra에 보내며 API 비용이 발생할 수 있습니다. 촬영 동의를 확인하세요. 서버당 최대 10회, 인사 후 16초, 끄덕임 후 8초 동안 재요청을 제한합니다.</p>
+  <p>미리보기는 MCP로 3D 로봇만 움직이며 인식 횟수에서 제외합니다. 실물 모터에는 연결하지 않습니다.</p>
+</dialog>
+</body></html>
