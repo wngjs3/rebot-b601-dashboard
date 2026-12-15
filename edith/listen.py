@@ -32,9 +32,10 @@ RATE = 16000
 NAME = r"(?:더\s?미|덤\s?이|더\s?비|덤\s?미|도\s?미|떠\s?미|dum+[iy]e?|dummy)"
 WAKE = re.compile(rf"(?:(?:헤이|해이|히이|히|헤에|헤|에이|헤\s?이|hey|hei|hi|하이)[\s,.!]*{NAME}|^\W*{NAME})(?:야|아|이)?(?=$|[\s,.!?~])[\s,.!?~]*", re.I)
 # 이름만 짧게 부르면 더 심하게 틀리게 적힌다("히퍼미"). 말 전체가 이 모양일 때만 너그럽게 본다
-ALONE = re.compile(r"^\W*(?:헤이|해이|히이|히|헤|에이|hey|hi|하이)[\s,.!]*[더퍼터토텀덤떠도]\s?[미이니비]?\W*$|^\W*hey,? \w{4,6}\W*$", re.I)
+HEY = r"(?:헤이|해이|히이|헤에|에이|제이|페이|하이|저의|해의|회의|에의|이|히|헤|해|hey|hi)"
+ALONE = re.compile(rf"^\W*{HEY}[\s,.!]*(?:도움이|더 ?[미이니비민믿밑]|[더퍼터토텀덤떠도동또]\s?[미이니비며]|텀|덤)(?:야|아)?\W*$|^\W*{NAME}(?:야|아)?\W*$|^\W*hey,? \w{{3,6}}\W*$", re.I)
 FOLLOW = 8.0   # 초. 이름만 부른 뒤 이어지는 말을 기다리는 시간
-QUIET = 0.55   # 초. 이만큼 조용하면 말이 끝난 것으로 본다
+QUIET = 0.4    # 초. 이만큼 조용하면 말이 끝난 것으로 본다
 LONGEST = 8.0  # 초. 시끄러운 곳에서 말이 끝나지 않을 때 자르는 길이
 
 
@@ -56,11 +57,14 @@ class Edith:
             return {"error": f"진행자에 닿지 않습니다: {e}"}
 
 
+TOOLS = ("edith", "edith_cup", "edith_stop", "edith_status")
+
+
 class Astra:
     """codex app-server 하나를 켜 두고 같은 대화를 이어 간다."""
 
     def __init__(self, url, model, effort):
-        tool = {t: {"approval_mode": "approve"} for t in ("edith", "edith_cup", "edith_stop", "edith_status")}
+        tool = {t: {"approval_mode": "approve"} for t in TOOLS}
         self.log = open(HERE.parent / "out/listen_codex.log", "w") if (HERE.parent / "out").is_dir() else subprocess.DEVNULL
         self.p = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, cwd=HERE)
         self.n, self.wait, self.lock = 0, {}, threading.Lock()
@@ -150,6 +154,7 @@ class Ears:
     def __init__(self, size):
         from faster_whisper import WhisperModel
         import numpy
+        self.level = lambda v: None  # 0.1초마다 소리 크기를 받는 곳
         self.np, self.model = numpy, WhisperModel(size, device="cpu", compute_type="int8", cpu_threads=4)
         self.write(numpy.zeros(RATE, dtype=numpy.float32))  # 첫 말이 늦지 않게 한 번 돌려 둔다
 
@@ -160,7 +165,7 @@ class Ears:
         q = queue.Queue()
 
         def pump():  # 받아쓰는 동안에도 마이크 소리를 놓치지 않는다
-            for raw in iter(lambda: p.stdout.read(RATE // 5 * 2), b""):
+            for raw in iter(lambda: p.stdout.read(RATE // 10 * 2), b""):
                 q.put(raw)
             q.put(None)
         threading.Thread(target=pump, daemon=True).start()
@@ -177,7 +182,9 @@ class Ears:
             new = self.np.frombuffer(raw[:len(raw) // 2 * 2], dtype=self.np.int16).astype(self.np.float32) / 32768
             buf = self.np.concatenate([buf, new])
             n, loud = n + 1, max(loud, float(abs(new).max()) if len(new) else 0)
-            if n == 25 and loud < 0.001:
+            if len(new):
+                self.level(float((new * new).mean()) ** 0.5)
+            if n == 50 and loud < 0.001:
                 say_line("마이크가 무음입니다. 시스템 설정의 개인정보 보호, 마이크에서 이 터미널 앱을 켜고 입력 장치를 확인하세요")
             top = float(abs(buf).max())
             talk = get_speech_timestamps(buf * min(20, 0.6 / top), opt) if top > 0.003 else []
@@ -187,10 +194,10 @@ class Ears:
                 yield buf[max(0, talk[0]["start"] - RATE // 5):]
                 buf = self.np.zeros(0, dtype=self.np.float32)
 
-    def write(self, sound):
+    def write(self, sound, hint="로봇 더미에게 말을 건다."):
         sound = sound * min(20, 0.6 / max(1e-4, float(abs(sound).max())))  # 작게 들어온 말을 키운다
         parts, _ = self.model.transcribe(sound, language="ko", beam_size=1, vad_filter=True, condition_on_previous_text=False,
-                                         without_timestamps=True, temperature=0, max_new_tokens=48, repetition_penalty=1.2, initial_prompt="로봇 더미에게 말을 건다.")
+                                         without_timestamps=True, temperature=0, max_new_tokens=48, repetition_penalty=1.2, initial_prompt=hint)
         return " ".join(s.text.strip() for s in parts if s.no_speech_prob < 0.7).strip()
 
 
@@ -198,6 +205,21 @@ class Talk:
     def __init__(self, edith, astra, ears):
         self.edith, self.astra, self.ears, self.stopped = edith, astra, ears, False
         self.open_until = 0.0  # 이때까지는 이름을 부르지 않아도 듣는다
+        self.quiet, self.loud, self.size = 0.005, 0.03, queue.Queue(1)
+        ears.level = self.level
+        threading.Thread(target=self._eyes, daemon=True).start()
+
+    def level(self, v):
+        """주변 소음과 큰 소리를 따라가며 0~1 로 맞춘다. 부른 뒤 듣는 동안에만 얼굴에 보낸다."""
+        self.quiet += (v - self.quiet) * (0.3 if v < self.quiet else 0.01)
+        self.loud = max(v, self.loud * 0.995, self.quiet * 3, 0.004)
+        if time.monotonic() < self.open_until and self.size.empty():
+            x = (v - self.quiet * 1.3) / max(1e-4, self.loud - self.quiet * 1.3)
+            self.size.put(round(min(1.0, max(0.0, x)) ** 0.6, 2))
+
+    def _eyes(self):  # 보내느라 듣기가 늦어지지 않게 따로 보낸다
+        while True:
+            self.edith.post("/phase", {"phase": "level", "level": self.size.get()}, 1)
 
     def stop(self):
         r = self.edith.post("/stop")
@@ -308,7 +330,7 @@ def main():
             with wave.open(f) as w:
                 raw = w.readframes(w.getnframes()) + bytes(RATE * 2)
             say_line(f"[{Path(f).name}]")
-            for sound in talk.ears.split(raw[i:i + RATE // 5 * 2] for i in range(0, len(raw), RATE // 5 * 2)):
+            for sound in talk.ears.split(raw[i:i + RATE // 10 * 2] for i in range(0, len(raw), RATE // 10 * 2)):
                 run(talk, sound)
             talk.astra.idle.wait(60)
             time.sleep(0.5)

@@ -45,6 +45,9 @@ function alive(t, dt) {
 }
 
 // 말: 서버가 보낸 소리 크기대로 입을 연다
+let at = null, seeing = 0, eyeTo = [0, 0];      // 카메라가 본 사람 쪽. 부르면 그쪽을 쳐다본다
+const gazeX = () => (cur.gx + lookNow[0]) * (1 - seeing * .75) + eyeTo[0] * seeing + arm[0] * (1 - seeing * .4);
+const gazeY = () => (cur.gy + lookNow[1]) * (1 - seeing * .75) + eyeTo[1] * seeing + arm[1] * (1 - seeing * .4);
 let heard = 0, hearTo = 0;                   // 사람 목소리 크기. 듣는 동안 눈이 따라 커진다
 let talk = null, mouth = 0, ac, gain, voice = null, said = 0;
 function hush() { said++; talk = null; try { voice?.stop(); } catch (e) {} voice = null; }
@@ -139,7 +142,7 @@ function floaters(t, dt) {
 
 const part = document.createElement('canvas'), q = part.getContext('2d'); part.width = part.height = 640;   // 눈 하나를 따로 그려 깎은 뒤 얹는다
 function eye(side, t) {
-  const gx = clamp(cur.gx + lookNow[0] + arm[0] - side * cur.cross, -1.5, 1.5), gy = clamp(cur.gy + lookNow[1] + arm[1], -1.2, 1.2);
+  const gx = clamp(gazeX() - side * cur.cross, -1.5, 1.5), gy = clamp(gazeY(), -1.2, 1.2);
   const big = (1 + heard * .28) * (1 + cur.odd * (side < 0 ? .6 : -1)) * (1 + gx * side * .1), shut = blink && eyes !== 'cross' ? Math.sin(Math.PI * blink) : 0, s = clamp(cur.smile, 0, 1);
   const w = cur.w * big * pop * (1 + shut * .12), h = Math.max(8, Math.min(232, cur.h * big * clamp(2 - pop, .7, 1.25)) * (1 - shut * .96));
   const x = side * 150 + gx * 58, y = -32 + gy * 44 + s * h * .14, hs = Math.max(w, h) * 2.4;
@@ -167,7 +170,7 @@ function eye(side, t) {
 }
 function lips(t) {
   const o = Math.max(cur.mo * (talk ? .7 : 1), mouth * 1.15, arm[3] * 1.9), w = Math.max(14, cur.mw * (1 - mouth * .1)) / 2 + 8, c = cur.mc, d = o * 78, y = 106 - Math.min(26, d * .24);
-  g.save(); g.translate((cur.gx + lookNow[0] + arm[0]) * 40, (cur.gy + arm[1]) * 26 + y); g.strokeStyle = g.fillStyle = C; g.lineWidth = 12; g.lineCap = g.lineJoin = 'round';
+  g.save(); g.translate(gazeX() * 40, gazeY() * 26 + y); g.strokeStyle = g.fillStyle = C; g.lineWidth = 12; g.lineCap = g.lineJoin = 'round';
   const tongue = (len, top) => { if (len < .04) return; const tw = Math.min(w * .62, 40), L = len * 92 * (1 + Math.sin(t * 17) * .07 * len); g.save(); g.translate(Math.sin(t * 11) * 5 * len, top); g.fillStyle = RED; g.beginPath(); g.moveTo(-tw, 0); g.lineTo(-tw, L - tw * .6); g.bezierCurveTo(-tw, L + tw * .6, tw, L + tw * .6, tw, L - tw * .6); g.lineTo(tw, 0); g.closePath(); g.fill(); g.strokeStyle = '#c22f4b'; g.lineWidth = 5; g.beginPath(); g.moveTo(0, 6); g.lineTo(0, L * .62); g.stroke(); g.restore(); };
   if (lip === 'teeth' || lip === 'grit') {                              // 이 보이기 / 악물기
     const hh = 46 + o * 46, j = lip === 'grit' ? Math.sin(t * 46) * 3 : 0, bend = lip === 'grit' ? -10 : 18;
@@ -189,6 +192,7 @@ let last = performance.now() / 1000, frames = 0;
 function draw(ms) {
   const t = ms / 1000, now = performance.now() / 1000, dt = clamp(t - last, .001, .05); last = t; frames++;
   hearTo *= Math.exp(-dt * 5); heard += (hearTo - heard) * Math.min(1, dt * 18);
+  seeing += ((at ? 1 : 0) - seeing) * Math.min(1, dt * 7); if (at) for (const i of [0, 1]) eyeTo[i] += (at[i] - eyeTo[i]) * Math.min(1, dt * 12);
   play(now, dt); alive(t, dt); mouthOpen(now, dt);
   for (let n = 0; n < 2; n++) { for (const k in cur) { vel[k] += ((goal[k] - cur[k]) * 290 - vel[k] * 18) * dt / 2; cur[k] += vel[k] * dt / 2; } popV += ((1 - pop) * 420 - popV * 15) * dt / 2; pop += popV * dt / 2; }  // 통 튀듯 바뀐다
   pop = clamp(pop, .2, 1.5); for (const k of ['w', 'h', 'zoom']) cur[k] = Math.max(k === 'zoom' ? .4 : 5, cur[k]);
@@ -206,11 +210,11 @@ requestAnimationFrame(draw);
 const es = new EventSource('events'), on = (n, f) => es.addEventListener(n, e => f(JSON.parse(e.data)));
 on('moods', m => { moods = m; feel(hint.isConnected ? 'sleep' : 'calm'); });
 on('feel', m => { if (hint.isConnected) hint.style.opacity = .5; feel(m.mood); });
-on('move', follow); on('speak', speak); on('hush', hush); on('level', m => { hearTo = m.v; });
+on('move', follow); on('speak', speak); on('hush', hush); on('level', m => { hearTo = m.v; }); on('look', m => { at = m.at; });
 let page; on('page', v => { if (page && page !== v) location.reload(); page = v; });
 setInterval(() => { const n = frames - (window.__f || 0); window.__f = frames; if (!document.hidden) fetch(`fps?n=${Math.round(n / 5)}&w=${innerWidth}&h=${innerHeight}&s=${ac && ac.state === 'running' ? 1 : 0}`).catch(() => {}); }, 5000);   // 얼마나 부드러운지 조종판에 알린다
-es.onerror = () => feel('sleep');             // 연결이 끊기면 졸고, 다시 이어지면 깨어난다
-window.__face = { feel, follow, speak, wake, get frames() { return frames; }, get cur() { return cur; }, get mouth() { return mouth; }, get mood() { return mood; } };
+es.onerror = () => { at = null; feel('sleep'); };             // 연결이 끊기면 졸고, 다시 이어지면 깨어난다
+window.__face = { look(p) { at = p; }, feel, follow, speak, wake, get frames() { return frames; }, get cur() { return cur; }, get mouth() { return mouth; }, get mood() { return mood; } };
 </script>
 </body>
 </html>
