@@ -1,6 +1,0 @@
-{
-  "version": "0.0.1",
-  "configurations": [
-    {"name": "dashboard", "runtimeExecutable": "./run.sh", "runtimeArgs": [], "port": 8000}
-  ]
-}
