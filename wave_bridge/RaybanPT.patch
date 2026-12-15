@@ -1,0 +1,279 @@
+diff --git a/RaybanPT/RaybanPT/DeviceSessionManager.swift b/RaybanPT/RaybanPT/DeviceSessionManager.swift
+index efb2871..1a46475 100644
+--- a/RaybanPT/RaybanPT/DeviceSessionManager.swift
++++ b/RaybanPT/RaybanPT/DeviceSessionManager.swift
+@@ -68,8 +68,13 @@ final class DeviceSessionManager {
+         }
+     }
+
+-    private func beginRegistrationIfReady() {
+-        guard registrationState == .available, !isRegistrationRequestInFlight else { return }
++    private func beginRegistrationIfReady(manual: Bool = false) {
++#if DEBUG
++        // The wave test must remain on screen until the user requests the Meta handoff.
++        if !manual && WaveLink.environment != nil { return }
++#endif
++        guard !isRegistrationRequestInFlight,
++              registrationState == .available || (manual && registrationState == .registering) else { return }
+         isRegistrationRequestInFlight = true
+
+         Task {
+@@ -87,6 +92,25 @@ final class DeviceSessionManager {
+         }
+     }
+
++#if DEBUG
++    func retryWaveRegistration() {
++        guard WaveLink.environment != nil else { return }
++        let state = wearables.registrationState
++        updateRegistrationState(state)
++        switch state {
++        case .available, .registering:
++            if isRegistrationRequestInFlight {
++                statusMessage = "이전 등록 요청을 기다리고 있습니다"
++                return
++            }
++            print("BOLD_STATUS registration-request")
++            beginRegistrationIfReady(manual: true)
++        case .registered: retryConnection()
++        default: openMetaAIForConnection()
++        }
++    }
++#endif
++
+     private func observeDevices() {
+         let current = wearables.devices
+         print("[MWDAT] 현재 devices: \(current)")
+diff --git a/RaybanPT/RaybanPT/RaybanPTApp.swift b/RaybanPT/RaybanPT/RaybanPTApp.swift
+index 99f3bcf..09ecd86 100644
+--- a/RaybanPT/RaybanPT/RaybanPTApp.swift
++++ b/RaybanPT/RaybanPT/RaybanPTApp.swift
+@@ -361,12 +361,37 @@ struct RaybanPTApp: App {
+
+     var body: some Scene {
+         WindowGroup {
+-            M2_TestView()
++            Group {
++#if DEBUG
++                if let link = WaveLink.environment {
++                    WaveCamera(link: link)
++                } else {
++                    M2_TestView()
++                }
++#else
++                M2_TestView()
++#endif
++            }
+                 .environment(deviceManager)
+                 .onAppear {
+                     deviceManager.start()
+                 }
+                 .onOpenURL { url in
++#if DEBUG
++                    if WaveLink.environment != nil {
++                        Task { @MainActor in
++                            do {
++                                let handled = try await Wearables.shared.handleUrl(url)
++                                print(handled ? "BOLD_STATUS callback-accepted" : "BOLD_STATUS callback-unrecognized")
++                                if !handled { deviceManager.statusMessage = "Meta AI 등록 응답을 확인하지 못했습니다" }
++                            } catch {
++                                print("BOLD_STATUS callback-error", (error as NSError).code)
++                                deviceManager.statusMessage = "Meta AI 등록 응답 오류 · 다시 연결하세요"
++                            }
++                        }
++                        return
++                    }
++#endif
+                     if GlassPTPairingLink.handle(url) {
+                         return
+                     }
+diff --git a/RaybanPT/RaybanPT/StreamViewModel.swift b/RaybanPT/RaybanPT/StreamViewModel.swift
+index 8490586..2d9e775 100644
+--- a/RaybanPT/RaybanPT/StreamViewModel.swift
++++ b/RaybanPT/RaybanPT/StreamViewModel.swift
+@@ -9,6 +9,9 @@ import MWDATCamera
+ @MainActor
+ final class StreamViewModel {
+
++#if DEBUG
++    @ObservationIgnored var onWaveFrame: ((UIImage, TimeInterval) -> Void)?
++#endif
+     var currentFrame: UIImage? = nil
+     var isStreaming = false
+     var statusMessage = "대기 중"
+@@ -346,6 +349,9 @@ final class StreamViewModel {
+     private func handleIncomingFrame(_ image: UIImage?, receivedAt: TimeInterval) {
+         currentFrame = image
+         if let image {
++#if DEBUG
++            onWaveFrame?(image, receivedAt)
++#endif
+             recorder.addFrame(image, receivedAt: receivedAt)
+         }
+     }
+diff --git a/RaybanPT/RaybanPT/WaveCamera.swift b/RaybanPT/RaybanPT/WaveCamera.swift
+new file mode 100644
+index 0000000..477ab7a
+--- /dev/null
++++ b/RaybanPT/RaybanPT/WaveCamera.swift
+@@ -0,0 +1,160 @@
++#if DEBUG
++import SwiftUI
++import CryptoKit
++import UIKit
++import MWDATCore
++
++// Opt-in foreground mode. Only physical DAT callbacks, no audio or capture history.
++struct WaveLink {
++    let url: URL
++    let key: SymmetricKey
++    let real: Bool
++    static var environment: Self? {
++        let env = ProcessInfo.processInfo.environment
++        guard let address = env["BOLD_WAVE_URL"], let url = URL(string: address),
++              let value = env["BOLD_WAVE_KEY"], let bytes = Data(base64Encoded: value),
++              bytes.count == 32, !DemoConfig.isGlassDemoEnabled, !DemoConfig.isDATMockEnabled else { return nil }
++        return Self(url: url, key: SymmetricKey(data: bytes), real: env["BOLD_WAVE_MODE"] == "real")
++    }
++
++    func send(_ images: [String]) async throws -> String {
++        let packet = Packet(id: UUID().uuidString, at: Date().timeIntervalSince1970, frames: images)
++        var req = URLRequest(url: url, timeoutInterval: 22)
++        req.httpMethod = "POST"
++        req.httpBody = try AES.GCM.seal(JSONEncoder().encode(packet), using: key).combined
++        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
++        let (data, response) = try await URLSession.shared.data(for: req)
++        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
++        let reply = try AES.GCM.open(AES.GCM.SealedBox(combined: data), using: key,
++                                     authenticating: Data(packet.id.utf8))
++        return String(decoding: reply, as: UTF8.self)
++    }
++    private struct Packet: Encodable { let id: String; let at: Double; let frames: [String] }
++}
++
++@MainActor
++struct WaveCamera: View {
++    let link: WaveLink
++    @State private var vm = StreamViewModel()
++    @State private var note = "안경을 연결한 뒤 미리보기를 시작하세요."
++    @State private var awaitingCallback = false
++    @State private var frames: [String] = []
++    @State private var last = 0.0
++    @State private var watching = false
++    @State private var sending = false
++    @State private var trial = UUID()
++    @Environment(\.scenePhase) private var phase
++
++    private var sessionStage: String {
++        let device = DeviceSessionManager.shared
++        switch device.registrationState {
++        case .unavailable: return "unavailable"
++        case .available: return "needs-approval"
++        case .registering: return "registering"
++        case .registered: return vm.hasActiveDevice ? "display-ready" : "no-display-device"
++        @unknown default: return "unknown"
++        }
++    }
++
++    var body: some View {
++        VStack(spacing: 16) {
++            Text("reBot · 손 흔들기").font(.title2.bold())
++            Text(link.real ? "실물 · 감지 시 로봇팔이 움직입니다" : "테스트 · 실물 동작 없음")
++                .font(.subheadline.bold()).foregroundStyle(link.real ? Color.orange : Color.secondary)
++            Text(DeviceSessionManager.shared.statusMessage).font(.caption)
++            if let frame = vm.currentFrame {
++                Image(uiImage: frame).resizable().scaledToFit().frame(maxHeight: 350)
++            } else {
++                Image(systemName: "eyeglasses").font(.largeTitle).frame(height: 130)
++            }
++            Text(vm.errorMessage ?? vm.statusMessage).font(.subheadline)
++            Text(note).font(.headline).multilineTextAlignment(.center)
++            if !vm.hasActiveDevice {
++                if awaitingCallback && sessionStage == "registering" {
++                    Text("등록 응답이 오지 않았습니다. Meta AI에서 안경의 개발자 모드를 확인한 뒤 다시 요청하세요.")
++                        .font(.footnote).multilineTextAlignment(.center)
++                }
++                Button(sessionStage == "registering" ? "Meta AI 등록 다시 요청" : "Meta AI 연결") {
++                    awaitingCallback = false
++                    DeviceSessionManager.shared.retryWaveRegistration()
++                }.buttonStyle(.bordered)
++            }
++            Button(vm.isStreaming ? "미리보기 종료" : "안경 카메라 시작") {
++                Task {
++                    if vm.isStreaming { disarm(); await vm.stopStreaming() }
++                    else { await vm.startStreaming() }
++                }
++            }.buttonStyle(.bordered).disabled(!vm.hasActiveDevice && !vm.isStreaming)
++            Button(watching ? "감지 중단" : "인사 감지 시작") {
++                if watching { disarm() } else { arm() }
++            }.buttonStyle(.borderedProminent).disabled(!vm.isStreaming || sending)
++            Text("시작하면 안경 영상 9장을 Mac을 통해 Astra에 한 번 전송합니다. 주변 동의를 확인하세요.").font(.caption).foregroundStyle(.secondary)
++        }
++        .padding()
++        .onAppear { vm.setup(); print("BOLD_STATUS screen-open") }
++        .onChange(of: sessionStage, initial: true) { _, value in print("BOLD_STATUS " + value) }
++        .onChange(of: vm.currentFrame != nil) { _, live in print(live ? "BOLD_STATUS frames-ready" : "BOLD_STATUS no-frames") }
++        .task(id: sessionStage + (phase == .active ? "-active" : "-away")) {
++            guard phase == .active, sessionStage == "registering" else { return }
++            do { try await Task.sleep(for: .seconds(3)) } catch { return }
++            guard sessionStage == "registering" else { return }
++            awaitingCallback = true
++            print("BOLD_STATUS registration-wait")
++        }
++        .onChange(of: phase) { _, state in if state != .active && watching { disarm() } }
++        .onChange(of: vm.isStreaming) { _, live in if !live { disarm() } }
++        .onDisappear { disarm(); Task { await vm.tearDown() } }
++    }
++
++    private func disarm() {
++        trial = UUID()
++        vm.onWaveFrame = nil
++        frames.removeAll()
++        watching = false
++        note = sending ? "이미 보낸 요청 처리 중" : "감지 대기"
++    }
++
++    private func arm() {
++        print("BOLD_STATUS armed")
++        let id = UUID()
++        trial = id
++        watching = true
++        frames.removeAll()
++        last = 0
++        note = "지금 손을 좌우로 흔드세요"
++        vm.onWaveFrame = { image, t in
++            guard trial == id, watching, !sending, phase == .active, t-last >= 0.18,
++                  ProcessInfo.processInfo.systemUptime-t < 0.4 else { return }
++            if t-last > 0.45 { frames.removeAll() }
++            last = t
++            let scale = min(1, 448/max(image.size.width, image.size.height))
++            let size = CGSize(width: image.size.width*scale, height: image.size.height*scale)
++            let format = UIGraphicsImageRendererFormat()
++            format.scale = 1
++            let jpeg = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.72) { _ in
++                image.draw(in: CGRect(origin: .zero, size: size))
++            }
++            frames.append(jpeg.base64EncodedString())
++            guard frames.count == 9 else { return }
++            let batch = frames
++            frames.removeAll()
++            vm.onWaveFrame = nil
++            watching = false
++            sending = true
++            print("BOLD_STATUS captured")
++            note = "Astra가 확인 중입니다"
++            Task {
++                defer { sending = false }
++                do {
++                    let reply = try await link.send(batch)
++                    if trial == id { note = reply }
++                } catch { print("BOLD_STATUS transport-error", (error as NSError).code); note = "Mac 연결 오류 · 네트워크와 수신기를 확인하세요." }
++            }
++        }
++        Task {
++            try? await Task.sleep(for: .seconds(7))
++            if trial == id && watching { disarm(); note = "안경의 연속 영상이 부족합니다." }
++        }
++    }
++}
++#endif
