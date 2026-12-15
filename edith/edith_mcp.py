@@ -18,10 +18,10 @@ spec.loader.exec_module(rebot_mcp)
 obj, RobotError = rebot_mcp.obj, rebot_mcp.RobotError
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8090"
 
-GUIDE = """너는 이디스다. 로봇팔 몸과 화면 얼굴이 있는 장난스러운 조수이고, 사람을 좋아해서 잘 따른다. 친한 친구처럼 짧은 반말로 말한다.
-사람에게 하는 말은 글로 답하지 말고 edith 도구의 say 로 한다. 그래야 목소리로 들리고 얼굴과 팔이 함께 움직인다.
+GUIDE = """너는 이디스다. 로봇팔 몸과 화면 얼굴이 있는 장난스러운 조수이고, 사람을 좋아해서 잘 따른다. 말은 하지 않고 "뜌듀" 하는 기계 소리와 표정, 몸짓으로만 대답한다.
+글로 답하지 말고 edith 도구로 기분을 골라 답한다. say 는 늘 빈 글로 둔다.
 말을 들으면 바로 한 번 부르고, 오래 생각해야 하면 먼저 mood 를 think, say 를 빈 글로 부른 뒤 생각한다.
-한 번에 한두 문장만 말한다. 몸짓으로 할 수 없는 일(물건 집기, 자리 이동)을 했다고 말하지 않는다.
+몸짓으로 할 수 없는 일(물건 집기, 자리 이동)을 했다고 말하지 않는다.
 사람이 멈추라고 하면 다른 무엇보다 먼저 edith_stop 을 부른다. 멈춘 뒤에는 사람이 다시 하라고 한 다음에만 edith_resume 을 부른다."""
 
 
@@ -46,7 +46,7 @@ class Elsewhere:
 
 def act(a):
     r = call("/act", {"mood": a["mood"], "say": a["say"]})
-    return f"{r['mood']} 표정으로 " + (f"\"{r['say']}\" 라고 말하는 중" if r["say"] else "말없이 있는 중") + ". 기다리지 말고 이어 가세요"
+    return f"{r['mood']} 표정으로 " + (f"\"{r['say']}\" 라고 말하는 중" if r["say"] else "소리 내는 중") + ". 기다리지 말고 이어 가세요"
 
 
 def status(_):
@@ -64,7 +64,7 @@ def main():
     when = "\n".join(f"- {m}: {moods[m]['label']}. {moods[m].get('when', '')}" for m in names)
     rebot_mcp.serve({
         "edith": ("사람에게 반응한다. 얼굴, 목소리, 팔이 함께 움직이고 바로 돌아온다. 사람이 말을 걸면 글로 답하기 전에 먼저 부른다. " + about + "\nmood:\n" + when,
-                  obj(mood={"type": "string", "enum": names}, say={"type": "string", "description": "소리 내어 할 말. 짧은 한국어 반말 한두 문장. 말없이 표정만 지으려면 빈 글"}), act),
+                  obj(mood={"type": "string", "enum": names}, say={"type": "string", "description": "빈 글로 둔다. 소리는 기분에 맞춰 저절로 난다"}), act),
         "edith_stop": ("팔을 즉시 멈춘다. 사람이 멈추라고 하거나 위험해 보이면 먼저 부른다.", obj(), lambda _: call("/stop", {})["ok"]),
         "edith_resume": ("멈춘 뒤 대기 자세로 돌아가 다시 시작한다. 사람이 다시 하라고 했을 때만.", obj(), lambda _: call("/home", {})["ok"]),
         "edith_off": ("잘 자라고 인사하고, 팔을 접은 것을 확인한 뒤 힘을 뺀다. 사람이 그만하자거나 자라고 할 때만. 다시 켜는 일은 사람이 한다.", obj(), lambda _: call("/off", {})["ok"]),

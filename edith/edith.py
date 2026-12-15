@@ -33,6 +33,7 @@ from mcp_server import situation  # noqa: E402
 from rebot import Robot, RobotError  # noqa: E402
 
 STEP = 0.03          # 초. 입 모양을 바꾸는 간격
+RATE = 22050
 ARM_AFTER = 0.12     # 초. 얼굴이 먼저, 팔은 조금 뒤에
 
 
@@ -74,7 +75,7 @@ class Edith:
         self.send("feel", {"mood": mood})
         if name:
             self.send("move", {"mood": mood, "seconds": sec, "track": track, "loop": bool(m.get("loop"))})
-        threading.Thread(target=self._talk, args=(turn, say.strip()[:300], hold), daemon=True).start()
+        threading.Thread(target=self._talk, args=(turn, say.strip()[:300], hold, mood), daemon=True).start()
         if not (move and name):
             threading.Thread(target=self._rest, daemon=True).start()
         else:
@@ -119,11 +120,11 @@ class Edith:
             self.arm = f"못 함: {e}"
             print("팔:", e, flush=True)
 
-    def _talk(self, turn, say, hold):
+    def _talk(self, turn, say, hold, mood=""):
         sec = 0.0
-        if say:
+        if say or (HERE / f"sfx/{mood}.wav").exists():
             try:
-                wav, env, sec = self._voice(say)
+                wav, env, sec = self._voice(say, mood)
             except (OSError, subprocess.SubprocessError, wave.Error) as e:
                 print("목소리:", e, flush=True)
             else:
@@ -144,19 +145,46 @@ class Edith:
                 if self.live.playing == "think":
                     self.live.finish()
 
-    def _voice(self, say):
-        """글을 소리로. 한 번 만든 말은 다시 만들지 않는다."""
+    def _voice(self, say, mood=""):
+        """효과음을 앞세우고 글을 소리로 이어 붙인다. 한 번 만든 소리는 다시 만들지 않는다."""
         with self.voice_lock:
-            if say not in self.said:
-                wav = self.dir / f"{len(self.said) + 1}.wav"
-                subprocess.run(["say", "-v", self.voice, "-o", str(wav), "--data-format=LEI16@22050", "--", say], check=True, timeout=15)
-                self.said[say] = (wav, *self._loudness(wav))
-            return self.said[say]
+            if self.voice == "beep":  # 말 대신 기계 소리만 낸다
+                fx = HERE / f"sfx/{mood if (HERE / f'sfx/{mood}.wav').exists() else 'ack'}.wav"
+                wav = self.dir / fx.name
+                wav.write_bytes(fx.read_bytes())
+                return (wav, *self._loudness(wav))
+            if (mood, say) not in self.said:
+                n, env, sec, voice = len(self.said) + 1, [], 0.0, array.array("h")
+                if say:
+                    raw = self.dir / f"say{n}.wav"
+                    subprocess.run(["say", "-v", self.voice, "-o", str(raw), f"--data-format=LEI16@{RATE}", "--", say], check=True, timeout=15)
+                    env, sec = self._loudness(raw)
+                    voice = self._read(raw)
+                fx = HERE / f"sfx/{mood}.wav"
+                fx = self._read(fx) if fx.exists() else array.array("h")
+                late = round(min(len(fx) / RATE, 0.6) / STEP) if fx else 0  # 긴 효과음은 말 밑에 깔린다
+                gap = int(late * STEP * RATE)
+                out = array.array("h", bytes(2 * max(len(fx), gap + len(voice))))
+                for k, v in enumerate(fx):
+                    out[k] = int(v * (0.75 if k < gap or not voice else 0.3))
+                for k, v in enumerate(voice, gap):
+                    out[k] = max(-32767, min(32767, out[k] + v))
+                wav = self.dir / f"{n}.wav"
+                with wave.open(str(wav), "wb") as w:
+                    w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
+                    w.writeframes(out.tobytes())
+                self.said[(mood, say)] = (wav, [0] * late + env, len(out) / RATE)  # 입은 말할 때만 벌린다
+            return self.said[(mood, say)]
+
+    @staticmethod
+    def _read(path):
+        with wave.open(str(path)) as w:
+            return array.array("h", w.readframes(w.getnframes()))
 
     def _warm_up(self):
-        for m in self.moods.values():
+        for k, m in self.moods.items():
             if m.get("say"):
-                self._voice(m["say"])
+                self._voice(m["say"], k)
 
     @staticmethod
     def _loudness(path):
@@ -175,7 +203,7 @@ class Edith:
         self._hush()
         self.arm = self.live.off()  # 접지 못하면 여기서 이유와 함께 끝난다. 끄지 않았는데 잘 자라고 하지 않는다
         self.send("feel", {"mood": "sleep"})
-        threading.Thread(target=self._talk, args=(turn, "오늘도 즐거웠어. 잘 자!", 0), daemon=True).start()
+        threading.Thread(target=self._talk, args=(turn, "오늘도 즐거웠어. 잘 자!", 0, "sleep"), daemon=True).start()
         return self.arm
 
     def stop(self):
@@ -313,7 +341,7 @@ def main():
     p.add_argument("--port", type=int, default=8090)
     p.add_argument("--robot", default="http://127.0.0.1:8001")
     p.add_argument("--real-minutes", type=float, default=0, help="실물: 사람이 주변을 확인했고 이 시간(분) 동안 허락한다")
-    p.add_argument("--voice", default="Yuna")
+    p.add_argument("--voice", default="beep", help="beep 은 기계 소리만. Yuna 처럼 맥 목소리 이름을 주면 말도 한다")
     p.add_argument("--speaker", choices=["phone", "mac"], default="phone", help="목소리를 낼 곳")
     a = p.parse_args()
     edith = Edith(a.robot, a.real_minutes, a.voice, a.speaker)
