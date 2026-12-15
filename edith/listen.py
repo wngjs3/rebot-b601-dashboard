@@ -6,7 +6,7 @@
 키:    s  바로 정지      h  대기 자세로 돌아가 다시 시작      q  끝내기      스페이스  부르지 않고 바로 말하기
 
 마이크 -> 맥 안에서 받아쓰기(faster-whisper) -> 두뇌(계속 켜 둠) -> edith 도구
-두뇌는 아스트라(codex app-server)가 기본이고, --brain claude 를 주면 클로드(claude)다.
+두뇌는 아스트라(codex app-server)다.
 부르지 않은 말은 맥 안에서 버리고 아스트라에 보내지 않는다.
 "멈춰"는 아스트라를 기다리지 않고 바로 정지로 보낸다. 실물 팔에서는 그래도 비상 정지를 누를 사람이 있어야 한다.
 """
@@ -18,7 +18,6 @@ import re
 import select
 import subprocess
 import sys
-import tempfile
 import termios
 import threading
 import time
@@ -156,73 +155,6 @@ class Astra:
         self.idle.clear()
         r = self.call("turn/start", {"threadId": self.thread, "effort": self.effort, "input": [{"type": "text", "text": text}]})
         self.turn = r["turn"]["id"]
-
-
-class Claude:
-    """claude 를 켜 두고 같은 대화를 이어 간다. 쓰는 법은 Astra 와 같다. edith 도구 말고는 아무것도 못 한다."""
-
-    def __init__(self, url, model, effort):
-        mcp = {"mcpServers": {"edith": {"command": sys.executable, "args": [str(HERE / "edith_mcp.py"), url]}}}
-        self.log = open(HERE.parent / "out/listen_claude.log", "w") if (HERE.parent / "out").is_dir() else subprocess.DEVNULL
-        self.empty = tempfile.TemporaryDirectory(prefix="dummy-")  # 다른 지침이 섞이지 않게 빈 폴더에서 켠다
-        self.p = subprocess.Popen(
-            ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-             "--include-partial-messages", "--model", model, "--effort", effort, "--system-prompt", (HERE / "AGENTS.md").read_text(),
-             "--tools", "", "--allowedTools", ",".join(f"mcp__edith__{t}" for t in TOOLS), "--mcp-config", json.dumps(mcp),
-             "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, cwd=self.empty.name)
-        self.lock, self.left, self.sent, self.idle = threading.Lock(), 0, 0.0, threading.Event()
-        self.silent = self.did = lambda: None
-        self.idle.set()
-        threading.Thread(target=self._read, daemon=True).start()
-
-    def _write(self, m):
-        with self.lock:
-            self.p.stdin.write(json.dumps(m, ensure_ascii=False) + "\n")
-            self.p.stdin.flush()
-
-    def _read(self):
-        for line in self.p.stdout:
-            try:
-                m = json.loads(line)
-            except ValueError:
-                continue
-            took = f"{time.monotonic() - self.sent:.1f}초"
-            if m.get("type") == "system" and m.get("subtype") == "init":
-                bad = [x for x in m.get("mcp_servers", []) if x.get("status") not in ("connected", "pending")]
-                if bad:
-                    say_line("  도구에 연결하지 못했습니다:", bad)
-            elif m.get("type") == "assistant":
-                for c in m["message"].get("content", []):
-                    if c.get("type") == "tool_use":
-                        self.did()
-                        a = c.get("input") or {}
-                        say_line(f"  더미 ({took}): {a.get('mood') or c['name'].rsplit('__', 1)[-1]} {a.get('say', '')}")
-            elif m.get("type") == "user" and isinstance(m["message"].get("content"), list):
-                for c in m["message"]["content"]:
-                    if c.get("type") == "tool_result" and c.get("is_error"):
-                        say_line("  도구 실패:", json.dumps(c.get("content"), ensure_ascii=False)[:200])
-            elif m.get("type") == "result":
-                self.left = max(0, self.left - 1)
-                if m.get("is_error") and m.get("subtype") == "success":
-                    say_line("  클로드:", str(m.get("result"))[:200])
-                if not self.left:
-                    self.idle.set()
-                    self.silent()
-        self.idle.set()
-        say_line("클로드가 꺼졌습니다. 다시 켜세요")
-
-    def cancel(self):
-        if not self.idle.is_set():
-            self._write({"type": "control_request", "request_id": f"stop-{time.monotonic()}", "request": {"subtype": "interrupt"}})
-            self.idle.wait(3)
-            self.idle.set()
-
-    def tell(self, text):
-        self.cancel()  # 앞말에 답하던 중이면 새 말이 먼저다
-        self.sent, self.left = time.monotonic(), 1
-        self.idle.clear()
-        self._write({"type": "user", "message": {"role": "user", "content": text}})
 
 
 class Ears:
@@ -413,8 +345,7 @@ def run(talk, sound):
 def main():
     p = argparse.ArgumentParser(description="더미에게 목소리로 말 걸기")
     p.add_argument("--edith", default="http://127.0.0.1:8090")
-    p.add_argument("--brain", choices=["astra", "claude"], default="astra", help="말을 듣고 동작을 고를 두뇌")
-    p.add_argument("--model", default=os.environ.get("EDITH_MODEL"), help="안 주면 아스트라는 gpt-6.3-astra, 클로드는 sonnet")
+    p.add_argument("--model", default=os.environ.get("EDITH_MODEL", "gpt-6.3-astra"))
     p.add_argument("--chat", type=float, default=CHAT, help="한 번 부른 뒤 이름 없이 이어 듣는 시간(초). 0 이면 매번 불러야 한다")
     p.add_argument("--face-only", action="store_true", help="카메라에 사람 얼굴이 보일 때만 팔이 듣는 동작을 한다")
     p.add_argument("--effort", default="low")
@@ -431,8 +362,8 @@ def main():
             time.sleep(1)
     else:
         sys.exit("진행자가 꺼져 있습니다. 먼저: python3 edith/edith.py")
-    say_line("귀와", "아스트라를" if a.brain == "astra" else "클로드를", "깨우는 중...")
-    brain = Astra(a.edith, a.model or "gpt-6.3-astra", a.effort) if a.brain == "astra" else Claude(a.edith, a.model or "sonnet", a.effort)
+    say_line("귀와 아스트라를 깨우는 중...")
+    brain = Astra(a.edith, a.model, a.effort)
     talk = Talk(Edith(a.edith), brain, Ears(a.ears))
     talk.chat = a.chat
     if a.face_only:
