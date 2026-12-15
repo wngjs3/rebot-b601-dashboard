@@ -23,7 +23,7 @@ joints:
   - {name: J3, motor_id: 3, model: rs-06, kp: 150, kd: 10, min: 0,    max: 180}
   - {name: J4, motor_id: 4, model: rs-00, kp: 50,  kd: 5,  min: -90,  max: 90}
   - {name: J5, motor_id: 5, model: rs-00, kp: 50,  kd: 4,  min: -90,  max: 90}
-  - {name: J6, motor_id: 6, model: rs-00, kp: 50,  kd: 4,  min: -90,  max: 90}
+  - {name: J6, motor_id: 6, model: rs-00, kp: 50,  kd: 4,  min: -90,  max: 90, max_speed: 110}  # /api/move 의 speeds 로 따로 요청할 때만 60 을 넘는다
   - {name: Gripper, motor_id: 7, model: rs-00, kp: 50, kd: 4, min: 0, max: 345}
 
 # 시각화용 기구학 (URDF rebot_rs.urdf 의 joint origin xyz/rpy, axis). 단위 m, rad

@@ -54,6 +54,7 @@ class Enable(BaseModel):
 class Move(BaseModel):
     targets: dict[int, float]  # {조인트 index(0~6): 각도(deg)}
     speed: float | None = None  # deg/s
+    speeds: dict[int, float] | None = None  # 이번 이동에서만 쓰는 조인트별 deg/s
     clamp: bool = False
 
 
@@ -140,7 +141,7 @@ def speed(body: Speed):
 def move(body: Move):
     if body.speed is not None:
         robot.set_speed(body.speed)
-    robot.move(body.targets, clamp=body.clamp)
+    robot.move(body.targets, clamp=body.clamp, speeds=body.speeds)
     return robot.state()
 
 

@@ -29,6 +29,7 @@ class Joint:
     kd: float
     min: float
     max: float
+    max_speed: float | None = None  # 이 조인트만의 속도 상한(deg/s). 없으면 전체 상한
 
 
 class RobotError(Exception):
@@ -219,6 +220,7 @@ class RobotService:
         self.aux = [{"vel": None, "torque": None, "temp": None} for _ in range(n)]
         self.target = [0.0] * n
         self.cmd = [0.0] * n
+        self.joint_speed: dict[int, float] = {}  # 이번 이동에서만 쓰는 조인트별 속도
         self.loop_hz = 0.0
         self._q: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
@@ -297,11 +299,12 @@ class RobotService:
     def set_speed(self, deg_s: float):
         self.speed = max(1.0, min(self.max_speed, float(deg_s)))
 
-    def move(self, targets: dict[int, float], *, clamp: bool = False):
+    def move(self, targets: dict[int, float], *, clamp: bool = False, speeds: dict[int, float] | None = None):
         """조인트 목표(deg) 설정. targets = {조인트 index: 각도}.
 
         clamp=False(목표값 이동)면 한계를 벗어난 값은 거부하고,
         clamp=True(실시간 조그/외부 정책)면 한계로 잘라서 적용한다.
+        speeds = {조인트 index: deg/s} 는 이번 이동에서만 그 조인트에 전체 속도 대신 쓴다(조인트 상한까지).
         실제 이동은 제어 루프가 속도 제한을 걸어 수행한다.
         """
         if not self.enabled:
@@ -318,7 +321,14 @@ class RobotService:
                     raise RobotError(f"{j.name}: {deg:.1f}° 는 한계 [{j.min}, {j.max}] 밖입니다.")
                 deg = max(j.min, min(j.max, deg))
             new[int(i)] = deg
+        fast = {}
+        for i, v in (speeds or {}).items():
+            i, v = int(i), float(v)
+            if not 0 <= i < len(self.joints) or not math.isfinite(v):
+                raise RobotError("잘못된 조인트 속도")
+            fast[i] = max(1.0, min(self.joints[i].max_speed or self.max_speed, v))
         with self.lock:
+            self.joint_speed = fast
             for i, deg in new.items():
                 self.target[i] = deg
 
@@ -335,6 +345,7 @@ class RobotService:
             joints = [
                 {
                     "name": j.name, "motor_id": j.motor_id, "model": j.model, "min": j.min, "max": j.max,
+                    "max_speed": j.max_speed or self.max_speed,
                     "pos": self.pos[i], "target": self.target[i], "cmd": self.cmd[i],
                     "responding": self.responding[i], **self.aux[i],
                 }
@@ -455,13 +466,13 @@ class RobotService:
                     self.message = ("한계 밖 조인트: " + ", ".join(bad)) if bad else "모터 응답 확인"
                 self.limits_ok = not bad
                 return
-            step = self.speed * dt
             for i, j in enumerate(self.joints):
                 if abs(self.cmd[i] - deg[i]) > self.follow_error:
                     # 충돌/과부하 의심: 전 조인트를 현재 위치에서 멈춘다
                     self.target, self.cmd = list(deg), list(deg)
                     self.message = f"{j.name} 추종 오차 초과 → 현재 위치에서 정지"
                     break
+                step = self.joint_speed.get(i, self.speed) * dt
                 d = max(-step, min(step, self.target[i] - self.cmd[i]))
                 self.cmd[i] = max(j.min, min(j.max, self.cmd[i] + d))
             cmd = [math.radians(c) for c in self.cmd]
