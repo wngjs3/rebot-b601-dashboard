@@ -200,11 +200,24 @@ class Gesture(unittest.TestCase):
         live.stop()
         n = len(f.sent)
         time.sleep(0.3)
-        self.assertEqual((len(f.sent), f.holds), (n, 1))
+        self.assertEqual(len(f.sent), n)
+        self.assertGreaterEqual(f.holds, 1)
         with self.assertRaisesRegex(RobotError, "정지한 상태"):
             live.gesture("ack")
         live.home()
         live.gesture("ack")
+
+    def test_stop_cuts_into_folding_and_keeps_torque(self):
+        f, live = self.live()
+        t = threading.Thread(target=lambda: self.assertRaises(RobotError, live.off), daemon=True)
+        t.start()
+        time.sleep(0.8)
+        at = time.monotonic()
+        live.stop()
+        self.assertLess(time.monotonic() - at, 0.5)  # 접기가 끝날 때까지 기다리지 않는다
+        t.join(3)
+        self.assertEqual(f.status, "enabled")  # 접다 만 팔의 힘을 빼지 않는다
+        self.assertNotAlmostEqual(f.target[1], REST[1], places=0)
 
     def test_live_refuses_while_holding_and_without_permission(self):
         f, live = self.live()

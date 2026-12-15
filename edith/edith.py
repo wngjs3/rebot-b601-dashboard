@@ -1,0 +1,341 @@
+"""이디스의 진행자. 기분 하나를 받아 얼굴(아이폰), 목소리, 팔을 함께 움직인다. 설치할 것 없음(파이썬 3.9 이상, 맥).
+
+켜기:    python3 edith/edith.py                                     팔은 시뮬레이션(8001)
+         python3 edith/edith.py --robot http://127.0.0.1:8000 --real-minutes 30    실물. 사람이 주변을 확인했을 때만
+얼굴:    같은 와이파이의 아이폰 사파리에서 켤 때 나오는 주소를 연다
+조종판:  http://127.0.0.1:8090/control   (이 컴퓨터에서만)
+부르기:  curl -X POST http://127.0.0.1:8090/act -d '{"mood":"yay","say":"오케이, 접수!"}'
+         curl -X POST http://127.0.0.1:8090/stop   (/home 은 대기 자세로, /off 는 접고 끄기)
+AI 에이전트: edith_mcp.py 를 붙인다
+
+같은 와이파이의 다른 기기에는 얼굴만 보인다. 움직이게 하는 주소는 이 컴퓨터에서만 받는다.
+"""
+import argparse
+import array
+import json
+import math
+import queue
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "rebot_moves"))
+from live import Live  # noqa: E402
+from mcp_server import situation  # noqa: E402
+from rebot import Robot, RobotError  # noqa: E402
+
+STEP = 0.03          # 초. 입 모양을 바꾸는 간격
+ARM_AFTER = 0.12     # 초. 얼굴이 먼저, 팔은 조금 뒤에
+
+
+class Edith:
+    def __init__(self, robot_url, real_minutes, voice, speaker):
+        self.moods = json.loads((HERE / "moods.json").read_text(encoding="utf-8"))["moods"]
+        self.live = Live(Robot(robot_url), real_minutes)
+        self.voice, self.speaker, self.player = voice, speaker, None
+        self.sound, self.until = threading.Lock(), 0.0  # 소리는 한 번에 하나, 표정을 언제까지 둘지
+        self.faces, self.lock, self.turn = set(), threading.Lock(), 0
+        self.dir, self.arm = Path(tempfile.mkdtemp(prefix="edith-")), "아직 안 움직임"
+        self.said, self.voice_lock = {}, threading.Lock()
+        threading.Thread(target=self._warm_up, daemon=True).start()
+        self.seen = {}  # 얼굴을 띄운 기기가 알려 온 값
+
+    def send(self, event, data):
+        msg = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode()
+        with self.lock:
+            for q in self.faces:
+                q.put(msg)
+
+    def act(self, mood, say=None, move=True):
+        """바로 돌아온다. say 를 안 주면 기분에 적힌 말을 하고, 빈 글이면 말하지 않는다."""
+        if mood not in self.moods:
+            raise ValueError(f"'{mood}' 기분은 없습니다. 있는 기분: {', '.join(self.moods)}")
+        m = self.moods[mood]
+        say = m.get("say", "") if say is None else say
+        with self.lock:
+            self.turn += 1
+            turn = self.turn
+        name = m.get("move")
+        if name:  # 팔이 꺼져 있어도 얼굴은 같은 박자로 움직인다
+            sec, track = self._beat(name)
+            hold = m.get("hold", sec)
+        else:
+            sec, track, hold = 0, None, m.get("hold", 0 if mood in ("calm", "sleep") else 4)
+        self._hush()
+        self.until = time.monotonic() + hold
+        self.send("feel", {"mood": mood})
+        if name:
+            self.send("move", {"mood": mood, "seconds": sec, "track": track, "loop": bool(m.get("loop"))})
+        threading.Thread(target=self._talk, args=(turn, say.strip()[:300], hold), daemon=True).start()
+        if not (move and name):
+            threading.Thread(target=self._rest, daemon=True).start()
+        else:
+            threading.Thread(target=self._arm, args=(turn, name, mood, bool(m.get("loop")), track), daemon=True).start()
+        return {"mood": mood, "say": say, "move": m.get("move")}
+
+    def _hush(self):
+        """하던 말을 멈춘다."""
+        with self.sound:
+            if self.player and self.player.poll() is None:
+                self.player.terminate()
+            self.player = None
+        self.send("hush", {})
+
+    def _rest(self):
+        """팔을 안 쓰는 기분이면 하던 제스처를 접는다."""
+        try:
+            self.live.finish()
+        except RobotError as e:
+            print("팔:", e, flush=True)
+
+    def _beat(self, name):
+        """제스처의 길이와, 고개 좌우, 위아래, 기울기, 집게가 때마다 얼마나 움직이는지. 얼굴이 이것을 따라간다."""
+        steps = self.live.robot.moves[name]["steps"]
+        total, t, grip, track = sum(s["t"] for s in steps), 0.0, 0.0, []
+        for s in steps:
+            t, q, grip = t + s["t"], s["q"], s.get("grip", grip)
+            track.append([round(t / total, 3), round((q[0] - q[4]) / 48, 2), round(-q[3] / 60, 2), round(q[5] * 0.6, 1), grip])
+        return round(total, 2), track
+
+    def _arm(self, turn, name, mood, loop, track):
+        time.sleep(ARM_AFTER)
+        if turn != self.turn:
+            return
+        try:
+            r = self.live.gesture(name)
+            self.arm = name
+            if not loop and turn == self.turn:
+                self.until = time.monotonic() + r["seconds"]  # 실물은 조금 더 걸린다
+            self.send("move", {"mood": mood, "seconds": r["seconds"], "track": track, "loop": loop})  # 실제 빠르기에 맞춘다
+        except RobotError as e:  # 팔이 안 돼도 얼굴과 말은 이어진다
+            self.arm = f"못 함: {e}"
+            print("팔:", e, flush=True)
+
+    def _talk(self, turn, say, hold):
+        sec = 0.0
+        if say:
+            try:
+                wav, env, sec = self._voice(say)
+            except (OSError, subprocess.SubprocessError, wave.Error) as e:
+                print("목소리:", e, flush=True)
+            else:
+                if turn != self.turn:
+                    return
+                phone = self.speaker == "phone"
+                self.send("speak", {"url": f"audio/{wav.name}" if phone else None, "env": env, "step": STEP})
+                if not phone:
+                    with self.sound:
+                        if turn == self.turn:
+                            self.player = subprocess.Popen(["afplay", str(wav)])
+        if hold:
+            time.sleep(sec + 0.6)
+            while turn == self.turn and time.monotonic() < self.until:
+                time.sleep(0.05)
+            if turn == self.turn:
+                self.send("feel", {"mood": "calm"})
+                if self.live.playing == "think":
+                    self.live.finish()
+
+    def _voice(self, say):
+        """글을 소리로. 한 번 만든 말은 다시 만들지 않는다."""
+        with self.voice_lock:
+            if say not in self.said:
+                wav = self.dir / f"{len(self.said) + 1}.wav"
+                subprocess.run(["say", "-v", self.voice, "-o", str(wav), "--data-format=LEI16@22050", "--", say], check=True, timeout=15)
+                self.said[say] = (wav, *self._loudness(wav))
+            return self.said[say]
+
+    def _warm_up(self):
+        for m in self.moods.values():
+            if m.get("say"):
+                self._voice(m["say"])
+
+    @staticmethod
+    def _loudness(path):
+        with wave.open(str(path)) as w:
+            rate, data = w.getframerate(), array.array("h", w.readframes(w.getnframes()))
+        n = int(rate * STEP)
+        loud = [math.sqrt(sum(v * v for v in data[i:i + n:4]) / max(1, len(data[i:i + n:4]))) for i in range(0, len(data), n)]
+        top = max(loud or [1]) or 1
+        return [round(min(1.0, (v / top) ** 0.7), 2) if v > top * 0.06 else 0 for v in loud], len(data) / rate
+
+    def off(self):
+        """잘 자라고 인사하고, 팔을 접은 것을 확인한 뒤 토크를 끈다."""
+        with self.lock:
+            self.turn += 1
+            turn = self.turn
+        self._hush()
+        self.arm = self.live.off()  # 접지 못하면 여기서 이유와 함께 끝난다. 끄지 않았는데 잘 자라고 하지 않는다
+        self.send("feel", {"mood": "sleep"})
+        threading.Thread(target=self._talk, args=(turn, "오늘도 즐거웠어. 잘 자!", 0), daemon=True).start()
+        return self.arm
+
+    def stop(self):
+        self.turn += 1  # 막 시작하려던 팔과 말을 먼저 무효로 만든다
+        try:
+            self.live.stop()
+            self.arm = "정지함"
+        except Exception as e:
+            self.arm = f"정지 명령이 닿지 않음. 비상 정지를 누르세요: {e}"
+        finally:
+            self._hush()
+            self.send("feel", {"mood": "calm"})
+        return self.arm
+
+
+CONTROL = """<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>이디스 조종판</title>
+<style>body{margin:24px auto;max-width:760px;padding:0 16px;font:16px/1.5 -apple-system,"Apple SD Gothic Neo",sans-serif;color:#111;background:#fff}
+button{font:inherit;padding:14px 8px;border:1px solid #bbb;border-radius:8px;background:#fff;cursor:pointer}button:hover{background:#f2f2f2}button:active{background:#e4e4e4}button:focus-visible{outline:3px solid #0a84a0}
+#g{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin:16px 0}#stop{width:100%;background:#c81e1e;color:#fff;border:0;font-weight:600;font-size:20px}#stop:hover{background:#a81616}
+input{font:inherit;padding:12px;border:1px solid #bbb;border-radius:8px;width:100%;box-sizing:border-box}#s{color:#444;min-height:3em}iframe{width:100%;aspect-ratio:896/414;border:0;border-radius:12px;background:#000}</style>
+<iframe src="/" title="얼굴 미리 보기"></iframe><p><button id="stop">멈춰 (스페이스)</button></p>
+<label for="t">할 말 (비우면 기분에 맞는 말)</label><input id="t"><div id="g"></div><button id="home">대기 자세로</button> <button id="off">잘 자 (접고 끄기)</button> <label><input id="arm" type="checkbox" checked style="width:auto"> 팔도 움직이기</label><p id="s" role="status"></p>
+<script>const $=i=>document.getElementById(i),post=(p,b)=>fetch(p,{method:'POST',body:JSON.stringify(b||{})}).then(r=>r.json()).then(j=>$('s').textContent=j.error||j.ok||JSON.stringify(j));
+const keys='1234567890qwertyuiop';fetch('status').then(r=>r.json()).then(s=>Object.entries(s.moods).filter(([k])=>k!='calm').forEach(([k,l],i)=>{const b=document.createElement('button');b.textContent=(keys[i]||'')+' '+l;b.onclick=()=>post('act',{mood:k,say:$('t').value||null,move:$('arm').checked});$('g').append(b);b.dataset.k=keys[i]}));
+$('stop').onclick=()=>post('stop');$('home').onclick=()=>post('home');$('off').onclick=()=>post('off');
+addEventListener('keydown',e=>{if(e.target==$('t'))return;if(e.code=='Space'){e.preventDefault();post('stop')}else document.querySelector(`[data-k="${CSS.escape(e.key)}"]`)?.click()});
+setInterval(()=>fetch('status').then(r=>r.json()).then(s=>document.title=`이디스 (얼굴 ${s.faces}) 팔: ${s.arm}`),1500)</script></html>"""
+
+
+def handler(edith):
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a): ...
+
+        def here(self):  # 이 컴퓨터에서 온 요청이고, 다른 웹페이지가 시킨 것이 아닐 때만
+            host = (self.headers.get("Host") or "").split(":")[0]
+            origin = self.headers.get("Origin")
+            return self.client_address[0] == "127.0.0.1" and host in ("127.0.0.1", "localhost") and origin in (
+                None, f"http://{self.headers.get('Host')}")
+
+        def out(self, body, kind="application/json; charset=utf-8", code=200):
+            body = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/":
+                return self.out((HERE / "face.html").read_bytes(), "text/html; charset=utf-8")
+            if path == "/icon.png":
+                return self.out((HERE / "icon.png").read_bytes(), "image/png")
+            if path == "/events":
+                return self.events()
+            if path == "/fps":
+                v = dict(p.split("=", 1) for p in self.path.partition("?")[2].split("&") if "=" in p)
+                if all(v.get(k, "").isdigit() and len(v[k]) < 6 for k in ("n", "w", "h", "s")) and (len(edith.seen) < 8 or self.client_address[0] in edith.seen):
+                    edith.seen[self.client_address[0]] = f"{v['w']}x{v['h']}, 초당 {v['n']}장, 소리 {'켜짐' if v['s'] == '1' else '꺼짐(화면을 눌러야 함)'}"
+                return self.out({})
+            if path.startswith("/audio/") and path[7:-4].isdigit() and path.endswith(".wav"):
+                f = edith.dir / path[7:]
+                return self.out(f.read_bytes(), "audio/wav") if f.exists() else self.out({"error": "없음"}, code=404)
+            if self.here() and path == "/control":
+                return self.out(CONTROL.encode(), "text/html; charset=utf-8")
+            if self.here() and path == "/status":
+                return self.out({"moods": {k: m["label"] for k, m in edith.moods.items()}, "faces": len(edith.faces), "seen": edith.seen, "about": situation(edith.live), "arm": edith.arm})
+            self.out({"error": "없는 주소이거나 이 컴퓨터에서만 쓸 수 있습니다"}, code=404)
+
+        def events(self):
+            q = queue.Queue()
+            self.send_response(200)
+            for k, v in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"), ("Connection", "close")):
+                self.send_header(k, v)
+            self.end_headers()
+            self.close_connection = True
+            q.put(f"event: page\ndata: {int((HERE / 'face.html').stat().st_mtime)}\n\n".encode())  # 얼굴 파일이 바뀌었으면 새로 뜬다
+            q.put(f"event: moods\ndata: {json.dumps(edith.moods, ensure_ascii=False)}\n\n".encode())
+            with edith.lock:
+                edith.faces.add(q)
+            try:
+                while True:
+                    try:
+                        msg = q.get(timeout=10)
+                    except queue.Empty:
+                        msg = b": ping\n\n"
+                    self.wfile.write(msg)
+                    self.wfile.flush()
+            except OSError:
+                pass
+            finally:
+                with edith.lock:
+                    edith.faces.discard(q)
+
+        def do_POST(self):
+            size = self.headers.get("Content-Length") or "0"
+            if not size.isdigit() or int(size) > 10000:
+                self.close_connection = True
+                return self.out({"error": "요청이 너무 깁니다"}, code=413)
+            raw = self.rfile.read(int(size))
+            if not self.here():
+                return self.out({"error": "이 컴퓨터에서만 시킬 수 있습니다"}, code=403)
+            try:
+                b = json.loads(raw or b"{}")
+                if self.path == "/act":
+                    return self.out(edith.act(b["mood"], b.get("say"), b.get("move", True)))
+                if self.path == "/stop":
+                    return self.out({"ok": edith.stop()})
+                if self.path == "/off":
+                    return self.out({"ok": edith.off()})
+                if self.path == "/home":
+                    edith.live.home()
+                    return self.out({"ok": "대기 자세입니다"})
+                self.out({"error": "없는 주소입니다"}, code=404)
+            except (ValueError, KeyError, TypeError, AttributeError, RobotError) as e:
+                self.out({"error": str(e)}, code=400)
+
+    return H
+
+
+def lan_ip():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))  # 보내지는 않는다. 어느 주소로 나가는지만 본다
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
+def main():
+    p = argparse.ArgumentParser(description="이디스: 얼굴, 목소리, 팔을 함께 움직인다")
+    p.add_argument("--port", type=int, default=8090)
+    p.add_argument("--robot", default="http://127.0.0.1:8001")
+    p.add_argument("--real-minutes", type=float, default=0, help="실물: 사람이 주변을 확인했고 이 시간(분) 동안 허락한다")
+    p.add_argument("--voice", default="Yuna")
+    p.add_argument("--speaker", choices=["phone", "mac"], default="phone", help="목소리를 낼 곳")
+    a = p.parse_args()
+    edith = Edith(a.robot, a.real_minutes, a.voice, a.speaker)
+    server = ThreadingHTTPServer(("0.0.0.0", a.port), handler(edith))
+    server.daemon_threads = True
+
+    def quit(*_):
+        raise KeyboardInterrupt
+
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, quit)
+    print(f"아이폰에서 열 주소:  http://{lan_ip()}:{a.port}\n조종판:              http://127.0.0.1:{a.port}/control\n팔: {a.robot}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            edith.live.leave()
+        except RobotError as e:
+            print("팔:", e)
+
+
+if __name__ == "__main__":
+    main()

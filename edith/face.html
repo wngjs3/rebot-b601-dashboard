@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>이디스</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" content="#000000">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none; -webkit-user-select: none; user-select: none; }
+  canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; }
+  #start { position: fixed; left: 50%; bottom: max(26px, env(safe-area-inset-bottom)); transform: translateX(-50%); color: #7fe9f7; font: 500 17px/1.4 -apple-system, "Apple SD Gothic Neo", sans-serif; white-space: nowrap; }
+</style>
+</head>
+<body>
+<canvas id="c" role="img" aria-label="이디스의 얼굴"></canvas>
+<div id="start">화면을 한 번 눌러 이디스를 깨워 주세요</div>
+<script>
+const cv = document.getElementById('c'), g = cv.getContext('2d', { alpha: false }), hint = document.getElementById('start');
+const W = 896, H = 414;                       // 아이폰 11 가로
+const C = '#5de3f5', LIGHT = '#d4faff', PINK = '#ff7d9c', RED = '#ff5470', YEL = '#ffd84d', INK = '#04181d';
+const NUM = { w: 122, h: 176, lid: 0, slant: 0, smile: 0, gx: 0, gy: 0, odd: 0, cross: 0, mw: 76, mc: 16, mo: 0, tongue: 0, tilt: 0, blush: 0, bob: 0, shake: 0, zoom: 1, dy: 0 };
+let goal = { ...NUM }, cur = { ...NUM, h: 6 }, vel = Object.fromEntries(Object.keys(NUM).map(k => [k, 0]));
+let eyes = 'normal', lip = 'smile', fx = [], pop = 1, popV = 0, mood = 'sleep', scale = 1, halo;
+
+function size() {
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; scale = Math.min(cv.width / W, cv.height / H) * 1.12;
+  halo = document.createElement('canvas'); halo.width = halo.height = 256;   // 빛 번짐은 한 번만 그려 두고 되쓴다
+  const h = halo.getContext('2d'), r = h.createRadialGradient(128, 128, 10, 128, 128, 128);
+  r.addColorStop(0, 'rgba(70,205,235,.42)'); r.addColorStop(.45, 'rgba(40,160,205,.15)'); r.addColorStop(1, 'rgba(0,0,0,0)');
+  h.fillStyle = r; h.fillRect(0, 0, 256, 256);
+}
+addEventListener('resize', size); size();
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), rnd = (a, b) => a + Math.random() * (b - a);
+
+// 늘 도는 움직임: 깜빡임, 두리번
+let blinkAt = 1.5, blink = 0, lookAt = 2, look = [0, 0], lookNow = [0, 0];
+function alive(t, dt) {
+  if (t > blinkAt) { blink += dt / .17; if (blink >= 1) { blink = 0; blinkAt = t + (Math.random() < .2 ? .12 : rnd(2, 6)); } }
+  if (t > lookAt) { const k = mood === 'calm' ? 1 : .15; look = Math.random() < .4 ? [0, 0] : [rnd(-.5, .5) * k, rnd(-.25, .25) * k]; lookAt = t + rnd(.9, 3.5); }
+  for (const i of [0, 1]) lookNow[i] += (look[i] - lookNow[i]) * Math.min(1, dt * 16);
+}
+
+// 말: 서버가 보낸 소리 크기대로 입을 연다
+let talk = null, mouth = 0, ac, gain, voice = null, said = 0;
+function hush() { said++; talk = null; try { voice?.stop(); } catch (e) {} voice = null; }
+function mouthOpen(now, dt) {
+  let v = 0;
+  if (talk) { const i = Math.floor((now - talk.t0) / talk.step); if (i >= talk.env.length) talk = null; else if (i >= 0) v = talk.env[i]; }
+  mouth += (v - mouth) * Math.min(1, dt * (v > mouth ? 38 : 20));
+}
+async function speak(m) {
+  hush(); const me = said;
+  let t0 = performance.now() / 1000 + .1;
+  if (m.url && ac && ac.state === 'running') {
+    try {
+      const b = await ac.decodeAudioData(await (await fetch(m.url)).arrayBuffer()), s = ac.createBufferSource();
+      if (me !== said) return;                                        // 그 사이에 새 말이나 정지가 왔다
+      voice = s; s.buffer = b; s.connect(gain); s.start(ac.currentTime + .03); t0 = performance.now() / 1000 + .03 + (ac.outputLatency || 0);
+    } catch (e) { console.warn('소리를 재생하지 못했습니다', e); }
+  }
+  if (me === said) talk = { env: m.env, step: m.step, t0 };
+}
+function wake() {
+  if (!ac) { ac = new (window.AudioContext || webkitAudioContext)(); gain = ac.createGain(); gain.connect(ac.destination); }
+  ac.resume(); hint.remove(); if (mood === 'sleep') feel('calm');
+}
+addEventListener('pointerdown', wake);
+
+// 표정: 기분 하나 = 처음 모습(face) + 동작의 어느 때(0~1)에 바뀌는 모습(beats)
+let moods = {}, base = {}, beats = [], beat = 0, t0 = 0, span = 4, loop = false, track = null, arm = [0, 0, 0, 0];
+function put(f) {
+  for (const k in NUM) if (k in f) goal[k] = f[k];
+  if ('eyes' in f && f.eyes !== eyes) { eyes = f.eyes; pop = .35; popV = 9; }
+  if ('lip' in f) lip = f.lip;
+  if ('fx' in f) fx = f.fx;
+  if (f.burst) for (let i = 0; i < (f.n || 9); i++) spawn(f.burst, true);
+}
+const REST = { ...NUM, eyes: 'normal', lip: 'smile', fx: [] };
+function feel(name, seconds) {
+  mood = moods[name] ? name : 'calm'; const m = moods[mood] || {};
+  base = { ...REST, ...(moods.calm?.face || {}), ...(m.face || {}) };
+  put(base); beats = m.beats || []; beat = 0; t0 = performance.now() / 1000; span = seconds || m.hold || 4; loop = !!m.loop; track = null; bits = [];
+}
+function follow(m) { if (m.mood === mood) { track = m.track; span = m.seconds; t0 = performance.now() / 1000; beat = 0; loop = m.loop; } }
+function play(now, dt) {
+  let x = (now - t0) / span;
+  if (loop && x >= 1) { t0 = now; beat = 0; x = 0; }
+  while (beat < beats.length && x >= beats[beat][0]) put({ ...REST, ...beats[beat++][1] });   // 앞 표정의 눈이 섞이지 않게 처음부터
+  let want = [0, 0, 0, 0];                                             // 팔이 고개를 돌리고 기울이고 집게를 여는 만큼 얼굴도 따라간다
+  if (track && x < 1) for (let i = 0, p = [0, 0, 0, 0, 0]; i < track.length; i++) {
+    const q = track[i]; if (x <= q[0]) { const u = (x - p[0]) / Math.max(.001, q[0] - p[0]), e = u * u * (3 - 2 * u); want = [1, 2, 3, 4].map(j => p[j] + (q[j] - p[j]) * e); break; } p = q;
+  }
+  for (let i = 0; i < 4; i++) arm[i] += (want[i] - arm[i]) * Math.min(1, dt * 26);
+}
+
+// 떠다니는 것들: 눈물, 땀, 하트, 별, 물음표 ...
+let bits = [], nextBit = 0;
+function spawn(kind, burst) {
+  if (bits.length > 46) return;
+  const side = Math.random() < .5 ? -1 : 1, b = { kind, t: 0, life: 1.3, x: side * rnd(250, 400), y: rnd(-120, 110), vx: 0, vy: -70, r: rnd(-.4, .4), vr: rnd(-1, 1), s: rnd(.8, 1.35), g: 0 };
+  if (kind === 'tear') Object.assign(b, { x: side * rnd(128, 168), y: 30, vy: 60, g: 520, life: .9, r: 0, vr: 0, s: rnd(.8, 1.2) });
+  if (kind === 'joy') Object.assign(b, { x: side * 222, y: -20, vx: side * rnd(160, 300), vy: rnd(-260, -120), g: 760, life: .8 });
+  if (kind === 'sweat') Object.assign(b, { x: side * rnd(250, 300), y: -130, vx: side * 25, vy: 40, g: 260, life: 1, r: 0, vr: 0, s: 1.5 });
+  if (kind === 'steam') Object.assign(b, { x: side * rnd(250, 290), y: -20, vx: side * rnd(160, 260), vy: -40, life: .8, s: 1.6 });
+  if (kind === 'zzz') Object.assign(b, { x: rnd(190, 240), y: -50, vx: 45, vy: -55, life: 2.4, r: .1, vr: 0 });
+  if ('?!'.includes(kind)) Object.assign(b, { x: side * rnd(270, 360), y: rnd(-100, -10), vy: -22, life: 1.5, s: rnd(1.3, 2.1), vr: rnd(-.5, .5) });
+  if (burst) { const a = rnd(0, 7), v = rnd(330, 620); Object.assign(b, { x: Math.cos(a) * 120, y: Math.sin(a) * 60 - 10, vx: Math.cos(a) * v, vy: Math.sin(a) * v * .6, g: 160, life: 1, s: rnd(1.1, 2) }); }
+  bits.push(b);
+}
+function star(c, r, n = 5, k = .5) { c.beginPath(); for (let i = 0; i < n * 2; i++) { const a = i * Math.PI / n - Math.PI / 2, q = i % 2 ? r * k : r; c.lineTo(Math.cos(a) * q, Math.sin(a) * q); } c.closePath(); }
+function heart(c, r) { c.beginPath(); c.moveTo(0, r * .9); c.bezierCurveTo(-r * 1.5, -r * .1, -r * .85, -r * 1.15, 0, -r * .38); c.bezierCurveTo(r * .85, -r * 1.15, r * 1.5, -r * .1, 0, r * .9); c.closePath(); }
+function drop(c, r) { c.beginPath(); c.moveTo(0, -r * 1.5); c.bezierCurveTo(r * .5, -r * .5, r, -r * .1, r, r * .35); c.arc(0, r * .35, r, 0, Math.PI); c.bezierCurveTo(-r, -r * .1, -r * .5, -r * .5, 0, -r * 1.5); c.closePath(); }
+function floaters(t, dt) {
+  if (fx.length && t > nextBit) { for (const k of fx) spawn(k); nextBit = t + (fx.includes('tear') ? .09 : fx.includes('zzz') ? .75 : .2); }
+  for (const b of bits) {
+    b.t += dt; b.vy += b.g * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.r += b.vr * dt;
+    const a = Math.min(1, b.t * 10) * clamp((b.life - b.t) * 4, 0, 1), s = b.s * Math.min(1, .4 + b.t * 7);
+    g.save(); g.globalAlpha = a; g.translate(b.x, b.y); g.rotate(b.r); g.scale(s, s); g.fillStyle = C;
+    if (b.kind === 'heart') { g.fillStyle = RED; heart(g, 18); g.fill(); }
+    else if (b.kind === 'star') { g.fillStyle = YEL; star(g, 19); g.fill(); }
+    else if (b.kind === 'tear' || b.kind === 'sweat' || b.kind === 'joy') { g.fillStyle = '#8fd0ff'; drop(g, 12); g.fill(); }
+    else if (b.kind === 'steam') { g.fillStyle = '#e8f4f6'; g.beginPath(); g.arc(0, 0, 10 + b.t * 22, 0, 7); g.fill(); }
+    else { g.fillStyle = b.kind === '!' || b.kind === '?' ? YEL : LIGHT; g.font = '900 52px -apple-system, "Arial Black", sans-serif'; g.textAlign = 'center'; g.fillText({ zzz: 'Z', note: '♪' }[b.kind] || b.kind, 0, 18); }
+    g.restore();
+  }
+  bits = bits.filter(b => b.t < b.life);
+}
+
+const part = document.createElement('canvas'), q = part.getContext('2d'); part.width = part.height = 640;   // 눈 하나를 따로 그려 깎은 뒤 얹는다
+function eye(side, t) {
+  const gx = clamp(cur.gx + lookNow[0] + arm[0] - side * cur.cross, -1.5, 1.5), gy = clamp(cur.gy + lookNow[1] + arm[1], -1.2, 1.2);
+  const big = (1 + cur.odd * (side < 0 ? .6 : -1)) * (1 + gx * side * .1), shut = blink && eyes !== 'cross' ? Math.sin(Math.PI * blink) : 0, s = clamp(cur.smile, 0, 1);
+  const w = cur.w * big * pop * (1 + shut * .12), h = Math.max(8, Math.min(232, cur.h * big * clamp(2 - pop, .7, 1.25)) * (1 - shut * .96));
+  const x = side * 150 + gx * 58, y = -32 + gy * 44 + s * h * .14, hs = Math.max(w, h) * 2.4;
+  g.globalAlpha = clamp(.25 + h / 190, 0, 1) * (1 - s * .3 - clamp(cur.lid, 0, 1) * .3); g.drawImage(halo, x - hs / 2, y - s * h * .2 - hs / 2, hs, hs); g.globalAlpha = 1;
+  if (eyes === 'star' || eyes === 'heart' || eyes === 'cross' || eyes === 'spiral') {
+    g.save(); g.translate(x, y); g.lineCap = g.lineJoin = 'round'; const r = Math.min(cur.w * .7, 90) * big * Math.min(pop, 1.12);
+    if (eyes === 'star') { g.rotate(Math.sin(t * 5 + side) * .22); g.fillStyle = YEL; star(g, r * 1.12 * (1 + Math.sin(t * 13) * .05)); g.fill(); g.lineWidth = r * .24; g.strokeStyle = YEL; g.stroke(); g.fillStyle = '#fff6cf'; g.beginPath(); g.arc(-r * .22, -r * .22, r * .17, 0, 7); g.fill(); }
+    if (eyes === 'heart') { const b = 1 + Math.abs(Math.sin(t * 6)) * .2; g.scale(b, b); g.fillStyle = RED; heart(g, r * .98); g.fill(); g.fillStyle = '#ffd3dc'; g.beginPath(); g.ellipse(-r * .42, -r * .32, r * .2, r * .13, -.6, 0, 7); g.fill(); }
+    if (eyes === 'cross') { g.strokeStyle = C; g.lineWidth = 25; const k = r * .8; g.beginPath(); g.moveTo(side * k, -k * .85); g.lineTo(-side * k * .75, 0); g.lineTo(side * k, k * .85); g.stroke(); }
+    if (eyes === 'spiral') { g.rotate(t * 5 * side); g.strokeStyle = C; g.lineWidth = 12; g.beginPath(); for (let a = 0; a < 17; a += .25) { const d = a / 17 * r * 1.1; g.lineTo(Math.cos(a) * d, Math.sin(a) * d); } g.stroke(); }
+    return g.restore();
+  }
+  q.setTransform(1, 0, 0, 1, 0, 0); q.clearRect(0, 0, 640, 640); q.setTransform(2, 0, 0, 2, 320, 320); q.globalCompositeOperation = 'source-over';
+  q.fillStyle = C; q.beginPath(); q.roundRect(-w / 2, -h / 2, w, h, Math.min(w, h) * (.46 + s * .04)); q.fill(); q.globalCompositeOperation = 'source-atop';
+  if (eyes === 'shock' || eyes === 'puppy') {
+    const p = eyes === 'shock' ? w * .13 : w * .37, px = gx * w * .16, py = gy * h * .14;
+    q.fillStyle = '#f4feff'; q.fillRect(-w, -h, w * 2, h * 2); q.fillStyle = INK; q.beginPath(); q.ellipse(px, py, p, p * (eyes === 'puppy' ? 1.2 : 1), 0, 0, 7); q.fill();
+    if (eyes === 'puppy') { q.fillStyle = '#fff'; const j = Math.sin(t * 16) * 2; for (const [a, b, c] of [[-.38, -.5, .34], [.4, .35, .2], [-.3, .55, .12]]) { q.beginPath(); q.arc(px + a * p + j, py + b * p, c * p, 0, 7); q.fill(); } q.fillStyle = 'rgba(120,200,255,.75)'; q.beginPath(); q.ellipse(0, h * .52 + j, w * .5, h * .13, 0, 0, 7); q.fill(); }
+    q.strokeStyle = C; q.lineWidth = 16; q.beginPath(); q.roundRect(-w / 2, -h / 2, w, h, Math.min(w, h) * .46); q.stroke();
+  } else { q.fillStyle = LIGHT; q.globalAlpha = .6 * (1 - s * .5); q.beginPath(); q.ellipse(-w * .16 + gx * 9, -h * (.2 + s * .08) + gy * 7, w * .2, h * .16 * (1 - s * .5), -.5, 0, 7); q.fill(); q.globalAlpha = 1; }
+  q.globalCompositeOperation = 'destination-out';
+  if (s > .02) { q.beginPath(); q.ellipse(0, h * (1.04 - s * .62), w * (.7 - s * .28), h * .56, 0, 0, 7); q.fill(); q.fillRect(-w, h * (1.04 - s * .62), w * 2, h); }
+  if (cur.lid > .01 || Math.abs(cur.slant) > .5) { q.rotate(side * cur.slant * Math.PI / 180); q.fillRect(-w * 1.5, -h * 1.8, w * 3, h * 1.3 + h * cur.lid); }
+  g.drawImage(part, x - 160, y - 160, 320, 320);
+}
+function lips(t) {
+  const o = Math.max(cur.mo * (talk ? .7 : 1), mouth * 1.15, arm[3] * 1.9), w = Math.max(14, cur.mw * (1 - mouth * .1)) / 2 + 8, c = cur.mc, d = o * 78, y = 106 - Math.min(26, d * .24);
+  g.save(); g.translate((cur.gx + lookNow[0] + arm[0]) * 40, (cur.gy + arm[1]) * 26 + y); g.strokeStyle = g.fillStyle = C; g.lineWidth = 12; g.lineCap = g.lineJoin = 'round';
+  const tongue = (len, top) => { if (len < .04) return; const tw = Math.min(w * .62, 40), L = len * 92 * (1 + Math.sin(t * 17) * .07 * len); g.save(); g.translate(Math.sin(t * 11) * 5 * len, top); g.fillStyle = RED; g.beginPath(); g.moveTo(-tw, 0); g.lineTo(-tw, L - tw * .6); g.bezierCurveTo(-tw, L + tw * .6, tw, L + tw * .6, tw, L - tw * .6); g.lineTo(tw, 0); g.closePath(); g.fill(); g.strokeStyle = '#c22f4b'; g.lineWidth = 5; g.beginPath(); g.moveTo(0, 6); g.lineTo(0, L * .62); g.stroke(); g.restore(); };
+  if (lip === 'teeth' || lip === 'grit') {                              // 이 보이기 / 악물기
+    const hh = 46 + o * 46, j = lip === 'grit' ? Math.sin(t * 46) * 3 : 0, bend = lip === 'grit' ? -10 : 18;
+    const jaw = () => { g.beginPath(); g.moveTo(-w, -hh / 2 - bend * .4); g.quadraticCurveTo(0, -hh / 2 + bend * .6, w, -hh / 2 - bend * .4); g.bezierCurveTo(w * 1.02, hh * .55 + bend * .5, w * .6, hh / 2 + bend, 0, hh / 2 + bend); g.bezierCurveTo(-w * .6, hh / 2 + bend, -w * 1.02, hh * .55 + bend * .5, -w, -hh / 2 - bend * .4); g.closePath(); };
+    g.translate(j, 0); jaw(); g.fillStyle = '#f4feff'; g.fill(); g.save(); g.clip(); g.strokeStyle = INK; g.lineWidth = 5; g.beginPath(); for (let i = -3; i <= 3; i++) { g.moveTo(i * w / 3.5, -90); g.lineTo(i * w / 3.5, 90); } g.moveTo(-w, bend * .25); g.quadraticCurveTo(0, bend, w, bend * .25); g.stroke(); g.restore(); g.strokeStyle = C; jaw(); g.stroke();
+  } else if (lip === 'zig') {
+    g.beginPath(); for (let i = 0; i <= 24; i++) { const u = i / 24; g.lineTo((u * 2 - 1) * w, Math.sin(u * 19 + t * 14) * 9 - c * .5 + c * (1 - (u * 2 - 1) ** 2)); } g.stroke(); if (o > .12) { g.beginPath(); g.ellipse(0, 14 + d * .3, w * .4, d * .42, 0, 0, 7); g.fill(); }
+  } else if (lip === 'cat') {
+    g.beginPath(); g.moveTo(-w, -8); g.quadraticCurveTo(-w * .5, 26, 0, -4); g.quadraticCurveTo(w * .5, 26, w, -8); g.stroke(); if (o > .08) { g.beginPath(); g.ellipse(0, 10 + d * .34, w * .45, d * .42, 0, 0, 7); g.fillStyle = RED; g.fill(); g.lineWidth = 8; g.stroke(); } tongue(cur.tongue, 8);
+  } else if (lip === 'o') { g.lineWidth = 13; g.beginPath(); g.ellipse(0, 0, w * .5 * (1 + o * .25), 20 + d * .62, 0, 0, 7); g.fillStyle = INK; g.fill(); g.stroke();
+  } else {
+    const path = () => { g.beginPath(); g.moveTo(-w, -c * .5); g.quadraticCurveTo(0, c * (1 - Math.min(1, o) * .75), w, -c * .5); if (d > 2) { g.bezierCurveTo(w * .95, d * 1.1 + c * .2, -w * .95, d * 1.1 + c * .2, -w, -c * .5); g.closePath(); } };
+    path(); if (d > 16) { g.fillStyle = '#7c1530'; g.fill(); g.save(); g.clip(); g.fillStyle = RED; g.beginPath(); g.ellipse(0, d * .82, w * .58, d * .36, 0, 0, 7); g.fill(); g.restore(); path(); } else if (d > 2) g.fill();
+    g.stroke(); tongue(cur.tongue, Math.max(2, d * .5));
+  }
+  g.restore();
+}
+let last = performance.now() / 1000, frames = 0;
+function draw(ms) {
+  const t = ms / 1000, now = performance.now() / 1000, dt = clamp(t - last, .001, .05); last = t; frames++;
+  play(now, dt); alive(t, dt); mouthOpen(now, dt);
+  for (let n = 0; n < 2; n++) { for (const k in cur) { vel[k] += ((goal[k] - cur[k]) * 290 - vel[k] * 18) * dt / 2; cur[k] += vel[k] * dt / 2; } popV += ((1 - pop) * 420 - popV * 15) * dt / 2; pop += popV * dt / 2; }  // 통 튀듯 바뀐다
+  pop = clamp(pop, .2, 1.5); for (const k of ['w', 'h', 'zoom']) cur[k] = Math.max(k === 'zoom' ? .4 : 5, cur[k]);
+  g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#000'; g.fillRect(0, 0, cv.width, cv.height);
+  const z = scale * cur.zoom, sh = Math.max(0, cur.shake);
+  g.setTransform(z, 0, 0, z, cv.width / 2, cv.height / 2);
+  g.translate(Math.sin(t * 61) * 9 * sh, cur.dy + Math.sin(t * 1.5) * 3.5 - Math.abs(Math.sin(t * 9)) * 24 * Math.max(0, cur.bob) + Math.cos(t * 53) * 7 * sh); g.rotate((cur.tilt + arm[2]) * Math.PI / 180);
+  if (cur.blush > .02) { g.fillStyle = PINK; g.globalAlpha = clamp(cur.blush, 0, 1.3) * .62; for (const s of [-1, 1]) { g.beginPath(); g.ellipse(s * 254 + arm[0] * 40, 64 + arm[1] * 20, 42, 20, 0, 0, 7); g.fill(); } g.globalAlpha = 1; }
+  eye(-1, t); eye(1, t); lips(t); floaters(t, dt);
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// 진행자가 보내는 신호
+const es = new EventSource('events'), on = (n, f) => es.addEventListener(n, e => f(JSON.parse(e.data)));
+on('moods', m => { moods = m; feel(hint.isConnected ? 'sleep' : 'calm'); });
+on('feel', m => { if (hint.isConnected) hint.style.opacity = .5; feel(m.mood); });
+on('move', follow); on('speak', speak); on('hush', hush);
+let page; on('page', v => { if (page && page !== v) location.reload(); page = v; });
+setInterval(() => { const n = frames - (window.__f || 0); window.__f = frames; if (!document.hidden) fetch(`fps?n=${Math.round(n / 5)}&w=${innerWidth}&h=${innerHeight}&s=${ac && ac.state === 'running' ? 1 : 0}`).catch(() => {}); }, 5000);   // 얼마나 부드러운지 조종판에 알린다
+es.onerror = () => feel('sleep');             // 연결이 끊기면 졸고, 다시 이어지면 깨어난다
+window.__face = { feel, follow, speak, wake, get frames() { return frames; }, get cur() { return cur; }, get mouth() { return mouth; }, get mood() { return mood; } };
+</script>
+</body>
+</html>
