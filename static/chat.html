@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>reBot 대화</title>
+<style>
+  :root { --bg:#0f1216; --panel:#181d24; --line:#2a323d; --text:#e6eaf0; --dim:#8a96a6;
+          --ok:#3ddc84; --warn:#ffb020; --bad:#ff4d4f; --accent:#4da3ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; height:100vh; display:grid; grid-template-columns:minmax(320px,1fr) minmax(360px,1fr); background:var(--bg); color:var(--text);
+         font:15px/1.5 -apple-system, "Apple SD Gothic Neo", sans-serif; }
+  @media (max-width:760px) { body { grid-template-columns:1fr; grid-template-rows:38vh 1fr; } }
+  #stage { position:relative; border-right:1px solid var(--line); min-height:0; }
+  #view { width:100%; height:100%; display:block; cursor:grab; }
+  #robot-info { position:absolute; left:14px; top:12px; color:var(--dim); font-size:13px; }
+  #gesture { position:absolute; left:14px; bottom:14px; font-size:20px; font-weight:600; }
+  #sim { position:absolute; right:14px; top:12px; }
+  #chat { display:flex; flex-direction:column; min-height:0; }
+  header { padding:12px 16px; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center; }
+  header b { flex:1; }
+  #log { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:10px; }
+  .m { max-width:82%; padding:9px 13px; border-radius:14px; white-space:pre-wrap; }
+  .me { align-self:flex-end; background:var(--accent); color:#06121f; }
+  .bot { align-self:flex-start; background:var(--panel); border:1px solid var(--line); }
+  .bot small { display:block; color:var(--dim); margin-top:4px; }
+  .note { align-self:center; color:var(--dim); font-size:13px; }
+  #bar { display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--line); }
+  #text { flex:1; background:#0b0e12; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px 12px; font:inherit; }
+  button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  #mic { min-width:120px; }
+  #mic.on { background:var(--bad); border-color:var(--bad); color:#fff; }
+  a { color:var(--dim); font-size:13px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="view"></canvas>
+  <div id="robot-info">—</div>
+  <button id="sim">시뮬레이션 로봇 켜기</button>
+  <div id="gesture"></div>
+</div>
+<div id="chat">
+  <header><b>reBot 과 대화</b><label class="note"><input type="checkbox" id="speak" checked> 소리로 답하기</label><button id="reset">새 대화</button><a href="/">대시보드</a></header>
+  <div id="log"><div class="note">마이크 버튼을 누르고 말하거나 글자로 입력하세요. 예: "하이파이브 하자"</div></div>
+  <div id="bar">
+    <button id="mic">🎤 음성 대화</button>
+    <input id="text" placeholder="메시지 입력 후 Enter" autocomplete="off">
+    <button id="send">보내기</button>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let S = null, CFG = null, GEST = {}, busy = false, micOn = false, rec = null;
+
+function add(cls, text, small) {
+  const d = document.createElement('div'); d.className = cls; d.textContent = text;
+  if (small) { const s = document.createElement('small'); s.textContent = small; d.appendChild(s); }
+  $('log').appendChild(d); $('log').scrollTop = 1e9; return d;
+}
+
+// ---- 대화 ----
+async function send(text) {
+  text = text.trim(); if (!text || busy) return;
+  busy = true; add('m me', text);
+  const wait = add('note', '생각하는 중…');
+  try {
+    const r = await fetch('/api/chat', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ text }) });
+    const d = await r.json(); wait.remove();
+    if (!r.ok) { add('note', '오류: ' + (d.detail || r.status)); return; }
+    const g = d.gesture !== 'none' ? `몸짓: ${d.gesture} — ${GEST[d.gesture] || ''}` : '몸짓 없음';
+    add('m bot', d.reply, `${g} · ${d.seconds}초` + (d.gesture_error ? ` · 팔은 안 움직임: ${d.gesture_error}` : ''));
+    $('gesture').textContent = d.gesture !== 'none' && !d.gesture_error ? (GEST[d.gesture] || d.gesture) : '';
+    setTimeout(() => $('gesture').textContent = '', 9000);
+    await say(d.reply);
+  } catch (e) { wait.remove(); add('note', '오류: ' + e.message); }
+  finally { busy = false; if (micOn) listen(); }
+}
+$('send').onclick = () => { send($('text').value); $('text').value = ''; };
+$('text').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) $('send').onclick(); };
+$('reset').onclick = async () => { await fetch('/api/chat/reset', { method:'POST' }); $('log').innerHTML = ''; add('note', '새 대화를 시작합니다.'); };
+
+// ---- 소리로 읽기 ----
+function say(text) {
+  return new Promise(done => {
+    if (!$('speak').checked || !window.speechSynthesis) return done();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = /[가-힣]/.test(text) ? 'ko-KR' : 'en-US'; u.rate = 1.05;
+    u.onend = u.onerror = () => done();
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+    setTimeout(done, 20000);   // 끝났다는 신호가 안 오는 브라우저 대비
+  });
+}
+
+// ---- 음성 인식 (브라우저 내장) ----
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+function listen() {
+  if (!micOn || busy) return;
+  rec = new SR(); rec.lang = 'ko-KR'; rec.interimResults = true; rec.continuous = false;
+  let finalText = '';
+  rec.onresult = e => {
+    const t = Array.from(e.results).map(r => r[0].transcript).join('');
+    $('text').value = t; if (e.results[e.results.length - 1].isFinal) finalText = t;
+  };
+  rec.onerror = e => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { setMic(false); add('note', '마이크 권한이 없습니다. 브라우저에서 마이크를 허용하세요.'); } };
+  rec.onend = () => { if (finalText) { $('text').value = ''; send(finalText); } else if (micOn && !busy) setTimeout(listen, 200); };
+  try { rec.start(); } catch (e) {}
+}
+function setMic(on) {
+  micOn = on; $('mic').className = on ? 'on' : ''; $('mic').textContent = on ? '■ 듣는 중 (끄기)' : '🎤 음성 대화';
+  if (on) listen(); else if (rec) rec.abort();
+}
+$('mic').onclick = () => {
+  if (!SR) return add('note', '이 브라우저는 음성 인식을 지원하지 않습니다. Chrome 에서 열어 주세요.');
+  setMic(!micOn);
+};
+
+// ---- 로봇 준비 ----
+$('sim').onclick = async () => {
+  const r = await fetch('/api/chat/sim', { method:'POST' }); const d = await r.json();
+  if (!r.ok) add('note', d.detail || '시뮬레이션을 켜지 못했습니다.');
+};
+
+// ---- 3D 로봇 (대시보드와 같은 순기구학) ----
+const mul = (A, B) => A.map((_, r) => B[0].map((_, c) => A[r][0]*B[0][c] + A[r][1]*B[1][c] + A[r][2]*B[2][c] + (c === 3 ? A[r][3] : 0))).concat([[0,0,0,1]]).slice(0, 3);
+const rot = (ax, a) => { const [x, y, z] = ax, c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+  return [[t*x*x+c, t*x*y-s*z, t*x*z+s*y, 0], [t*x*y+s*z, t*y*y+c, t*y*z-s*x, 0], [t*x*z-s*y, t*y*z+s*x, t*z*z+c, 0]]; };
+const trans = ([x, y, z]) => [[1,0,0,x],[0,1,0,y],[0,0,1,z]];
+function fk(deg) {
+  let T = trans([0,0,0]); const pts = [[0,0,0]];
+  CFG.kinematics.forEach((k, i) => {
+    T = mul(T, trans(k.xyz));
+    T = mul(mul(mul(T, rot([0,0,1], k.rpy[2])), rot([0,1,0], k.rpy[1])), rot([1,0,0], k.rpy[0]));
+    pts.push([T[0][3], T[1][3], T[2][3]]);
+    T = mul(T, rot(k.axis, (deg[i] || 0) * Math.PI / 180));
+  });
+  const E = mul(T, trans(CFG.tool.xyz)); pts.push([E[0][3], E[1][3], E[2][3]]);
+  return pts;
+}
+let yaw = -0.9, pitch = 0.45;
+const cv = $('view'), ctx = cv.getContext('2d');
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); cv.onpointermove = m => { yaw += m.movementX * 0.01; pitch = Math.max(-1.5, Math.min(1.5, pitch + m.movementY * 0.01)); draw(); }; };
+cv.onpointerup = () => cv.onpointermove = null;
+function proj([x, y, z], w, h) {
+  const X = x * Math.cos(yaw) - y * Math.sin(yaw), Y = x * Math.sin(yaw) + y * Math.cos(yaw), sc = Math.min(w, h) / 0.9;
+  return [w / 2 + X * sc, h * 0.72 - (z * Math.cos(pitch) + Y * Math.sin(pitch)) * sc];
+}
+function path(pts, w, h, color, lw, dots) {
+  const p = pts.map(q => proj(q, w, h));
+  ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.beginPath(); p.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke();
+  if (dots) p.forEach(([x, y], i) => { ctx.fillStyle = i === p.length - 1 ? '#3ddc84' : '#e6eaf0'; ctx.beginPath(); ctx.arc(x, y, i === p.length - 1 ? 7 : 5, 0, 7); ctx.fill(); });
+}
+function draw() {
+  if (!CFG) return;
+  const r = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * r || cv.height !== h * r) { cv.width = w * r; cv.height = h * r; }
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.clearRect(0, 0, w, h);
+  for (let g = -0.6; g <= 0.601; g += 0.1) { path([[g, -0.6, 0], [g, 0.6, 0]], w, h, '#1c232c', 1); path([[-0.6, g, 0], [0.6, g, 0]], w, h, '#1c232c', 1); }
+  if (S && S.joints.every(j => j.pos != null)) path(fk(S.joints.map(j => j.pos)), w, h, '#4da3ff', 11, true);
+}
+addEventListener('resize', draw);
+function open() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = e => {
+    S = JSON.parse(e.data); draw();
+    const real = S.connected && S.mode !== 'sim';
+    $('robot-info').textContent = !S.connected ? '로봇: 연결 안 됨 — 오른쪽 위 버튼으로 시뮬레이션을 켜세요'
+      : real ? '로봇: 실물 연결 — 이 화면에서는 팔을 움직이지 않습니다' : `로봇: 시뮬레이션 · ${S.enabled ? '토크 ON' : '토크 OFF'}`;
+    $('sim').style.display = S.connected && S.enabled ? 'none' : '';
+  };
+  ws.onclose = () => setTimeout(open, 1000);
+}
+fetch('/api/config').then(r => r.json()).then(c => { CFG = c; open(); });
+fetch('/api/chat/gestures').then(r => r.json()).then(g => GEST = g);
+</script>
+</body>
+</html>

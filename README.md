@@ -52,6 +52,24 @@ DYLD_FALLBACK_LIBRARY_PATH=$HOME/.local/lib uv run motorbridge-cli scan --vendor
 | `POST /api/zero/{index}` | 현재 위치를 그 조인트의 영점(0°)으로 설정 (토크 OFF 에서만) |
 | `WS /ws` | 상태 20 Hz 수신, `{"type":"jog","joint":1,"deg":45}` 로 실시간 조그 |
 
+## 음성 대화 + 제스처 (`/chat`)
+
+`./run.sh` 후 Chrome 에서 http://127.0.0.1:8000/chat 을 연다. 왼쪽에 로봇 3D 화면, 오른쪽에 대화창이 나온다.
+
+1. 왼쪽 위 「시뮬레이션 로봇 켜기」를 누른다 (초기 자세에서 토크 ON).
+2. 「🎤 음성 대화」를 누르고 말하거나 글자로 입력한다. 예: "하이파이브 하자".
+3. 답이 글자와 소리로 나오고, 답 아래에 고른 몸짓 이름이 보이며 팔이 그 몸짓을 한다.
+
+- 답과 몸짓은 Codex CLI 가 고른다 (`codex exec -m gpt-6.3-astra`, `app/voice.py`). **이 컴퓨터에 Codex CLI 가 설치·로그인돼 있어야 한다.**
+  모델은 환경변수 `VOICE_MODEL` 로 바꾼다.
+- 몸짓은 `rebot_moves/moves.json` 의 것이다. 말이 끝나면 먼저 끄덕이고(ack), 답을 기다리는 동안 생각하는 몸짓(think)을 한다.
+- 음성 인식·읽기는 브라우저 내장 기능이다. 음성 인식은 Chrome 에서 된다.
+- 실물 로봇이 연결돼 있으면 이 화면은 팔을 움직이지 않는다 (시뮬레이션 전용).
+- 몸짓은 `config/initial_pose.json` 의 초기 자세를 기준으로 만들어져 있다. 이 값을 바꾸면 관절 한계를 넘어 시작하지 않을 수 있다.
+
+확인한 것: 시뮬레이션에서 글자 입력으로 highfive, sad, curious, yay 가 골라지고 팔이 움직였다 (답까지 8~12초).
+마이크 입력과 소리 출력은 사람이 브라우저에서 직접 확인해야 한다.
+
 ## Dream-1 (Dream Labs)
 
 카메라 영상 + 지시문을 Dream-1 에 보내고, 돌아온 관절 목표로 팔을 움직인다 (`app/dream_bridge.py`).

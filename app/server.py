@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from pydantic import BaseModel
 
 from .dream_bridge import DreamBridge
 from .robot import RobotError, RobotService
+from .voice import Voice
 
 ROOT = Path(__file__).parent.parent
 load_dotenv(ROOT / ".env")
@@ -74,6 +76,54 @@ class DreamStart(BaseModel):
 @app.get("/")
 def index():
     return FileResponse(ROOT / "static" / "index.html")
+
+
+# ---- 음성 대화 (Codex CLI + 제스처) ----
+
+voice = Voice(f"http://127.0.0.1:{os.environ.get('PORT', '8000')}")
+
+
+class ChatIn(BaseModel):
+    text: str
+
+
+@app.get("/chat")
+def chat_page():
+    return FileResponse(ROOT / "static" / "chat.html")
+
+
+@app.get("/api/chat/gestures")
+def chat_gestures():
+    return voice.gestures()
+
+
+@app.post("/api/chat")
+def chat(body: ChatIn):
+    try:
+        return voice.chat(body.text)
+    except (ValueError, RuntimeError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/chat/reset")
+def chat_reset():
+    voice.reset()
+    return {"ok": True}
+
+
+@app.post("/api/chat/sim")
+def chat_sim():
+    """대화 화면용: 시뮬레이션 팔을 초기 자세로 켠다. 실물이 연결돼 있으면 건드리지 않는다."""
+    st = robot.state()
+    if st["connected"] and st["mode"] != "sim":
+        raise HTTPException(400, "실물 로봇이 연결돼 있습니다. 대화 화면은 시뮬레이션에서만 팔을 움직입니다.")
+    connect(Connect(mode="sim"))
+    for _ in range(40):
+        if robot.state()["status"] == "ready":
+            break
+        time.sleep(0.05)
+    robot.enable()
+    return robot.state()
 
 
 @app.get("/api/config")
