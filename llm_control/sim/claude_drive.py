@@ -4,6 +4,7 @@
 명령:      .venv/bin/python sim/claude_drive.py <명령> [값...]
   brief                      지시문: 이 설명과 지난 시도에서 배운 점. 처음에 한 번 읽는다
   home                       초기 자세로 간다(실물 세팅 저장소의 initial_pose)
+  gesture 이름                제스처를 한다(rebot_moves 를 시뮬레이션 주소로 부른다). nod = 알아들었다는 끄덕끄덕, nod_fun = 장난스럽게
   look                       팔을 앞을 본 채 접어 올리고 사진을 찍는다 -> out/drive/view.png (눈금은 픽셀)
   see                        팔을 그대로 두고 찍는다
   calib x y x y x y x y      스티커 4개의 대략 픽셀(왼아래, 왼위, 오른아래, 오른위 순서)로 좌표를 맞춘다
@@ -11,13 +12,15 @@
   move x y 높이mm [방향도|keep] [물건높이mm]   손끝을 그 픽셀 위 탁자에서 높이mm 로. keep 은 집을 때 방향 유지
   grip mm                    두 손가락 사이를 mm 로
   stop --learned "글"        끝내고 숨겨 둔 정답으로 채점한다. 처음에 알았으면 좋았을 것을 적으면 LEARNED.md 에 쌓인다
-move, grip, home 은 끝에 --note "글" 이 꼭 있어야 한다: 사진이나 답에서 무엇을 봤고 왜 이렇게 움직이는지 한두 문장.
+move, grip, home, gesture 는 끝에 --note "글" 이 꼭 있어야 한다: 사진이나 답에서 무엇을 봤고 왜 이렇게 움직이는지 한두 문장.
 move 와 grip 의 답에는 목표와 실제의 차이가 나온다. 차이가 크면 다음 명령 전에 이유를 생각한다.
 "막힘"이 나오면 팔은 그 자리에 멈춘 상태다. 같은 쪽으로 다시 밀지 말고 올리거나 다른 길로 간다.
 정답 위치는 stop 때만 나온다. 방향은 사진 기준: 0도 = 오른쪽, 90도 = 위.
 팔은 실물 세팅(harness/arm_setup.py)을 따른다: 초기 자세, 관절 한계, 속도 상한. 탁자는 초기 자세의 팔이 보는 쪽에 있다.
 """
 import json
+import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -26,11 +29,12 @@ import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "sim")]
+sys.path[:0] = [str(ROOT), str(ROOT / "sim"), str(ROOT.parent)]  # 마지막은 rebot_moves 가 있는 저장소 맨 위
 D = ROOT / "out/drive"
 CMD, REP, LOG = D / "cmd.json", D / "reply.json", D / "log.jsonl"
 LEARNED = ROOT / "LEARNED.md"
-NEED_NOTE = ("move", "grip", "home")
+API_PORT = 8001  # rebot_moves 로 부를 때: --url http://127.0.0.1:8001
+NEED_NOTE = ("move", "grip", "home", "gesture")
 TILT = np.radians(40)
 ZONES = {"red_cube": (0.49, -0.16), "blue_block": (0.49, 0.0), "yellow_cylinder": (0.49, 0.16)}
 
@@ -53,6 +57,18 @@ def send(args):
         raise SystemExit('움직이지 않았습니다. --note "무엇을 봤고 왜 이렇게 움직이는지" 를 붙이세요')
     if args[0] == "stop" and not text.get("learned"):
         raise SystemExit('채점하지 않았습니다. --learned "처음에 알았으면 좋았을 것" 을 붙이세요')
+    if args[0] == "gesture":
+        from rebot_moves.rebot import Robot, RobotError
+        send(["home", "--note", text["note"]])
+        robot = Robot(f"http://127.0.0.1:{API_PORT}")
+        try:
+            robot.gesture(args[1] if len(args) > 1 else "")
+            reply = f"{args[1]}: {robot.moves[args[1]]['meaning']}"
+        except RobotError as e:
+            reply = f"못 했습니다: {e}"
+        with LOG.open("a") as f:
+            f.write(json.dumps({"at": time.strftime("%H:%M:%S"), "cmd": args, "note": text["note"], "reply": reply}, ensure_ascii=False) + "\n")
+        return print(reply)
     i = time.time()
     REP.unlink(missing_ok=True)
     tmp = D / "cmd.tmp"
@@ -105,6 +121,7 @@ def serve():
     import mujoco.viewer
     from harness import arm_setup
     from harness.gravity_b601rs import compensation_torques
+    from harness.robot_api import RobotApi
     from harness.watch import Blocked, PushWatch
     import pick_trial as T
     from harness.backends import sim
@@ -133,6 +150,9 @@ def serve():
     from harness import front
     front.bring()
     v.cam.lookat[:], v.cam.distance, v.cam.azimuth, v.cam.elevation = (0, 0.3, 0.12), 1.15, 240, -38
+    eye = mujoco.Renderer(arm.m, 480, 640)
+    (D / "live.jpg").unlink(missing_ok=True)
+    subprocess.Popen([str(ROOT / ".venv/bin/python"), str(ROOT / "sim/cam_window.py"), str(os.getpid())])
     step, tick = SimArm._step, [0, time.monotonic()]
 
     def shown():
@@ -140,6 +160,10 @@ def serve():
         tick[0] += 1
         if st["busy"]:
             watch.check(arm.q_cmd[:6], arm.d.qpos[arm.qadr[:6]], arm.d.qvel[arm.vadr[:6]], arm.m.opt.timestep)
+        if tick[0] % 100 == 0:  # 위 카메라 창에 보낼 화면, 초당 10장
+            eye.update_scene(arm.d, camera="overhead_rgb")
+            cv2.imwrite(str(D / "live_new.jpg"), cv2.cvtColor(eye.render(), cv2.COLOR_RGB2BGR))
+            (D / "live_new.jpg").rename(D / "live.jpg")
         if tick[0] % 16 == 0:
             if not v.is_running():
                 raise SystemExit("창을 닫아 끝냈습니다")
@@ -269,10 +293,19 @@ def serve():
 
     do("home")
     snap()
+    api = RobotApi(arm, API_PORT)
     print("준비됐습니다. 명령을 기다립니다", flush=True)
     while True:
-        arm._step()
+        st["busy"] = api.tick(arm.m.opt.timestep)
+        try:
+            arm._step()
+        except Blocked as e:
+            arm.q_cmd[:6] = arm.d.qpos[arm.qadr[:6]]
+            api.settle(f"막힘: {e}")
+            print("API 로 움직이다", e, flush=True)
+        st["busy"] = False
         if tick[0] % 50 == 0 and CMD.exists():
+            api.busy = True
             msg = json.loads(CMD.read_text())
             c, note = msg["args"], msg.get("note") or msg.get("learned")
             CMD.unlink()
@@ -293,7 +326,8 @@ def serve():
             except (ValueError, TypeError, IndexError, KeyError) as e:
                 text = f"못 했습니다: {type(e).__name__} {e}"
             finally:
-                st["busy"] = False
+                st["busy"] = api.busy = False
+                api.settle()
             if c[0] == "stop" and msg.get("learned"):
                 with LEARNED.open("a") as f:
                     f.write(f"- {time.strftime('%m/%d %H:%M')} {msg['learned']} (결과: {text.splitlines()[1:]})\n")
