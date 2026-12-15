@@ -13,6 +13,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .dream_bridge import DreamBridge
@@ -71,6 +72,9 @@ class Power(BaseModel):
 class DreamStart(BaseModel):
     prompt: str
     mock: bool = False  # True 면 Dream-1 을 부르지 않고 가짜 응답으로 경로만 시험
+
+
+app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")  # 로봇 3D 모델(URDF, STL) 등
 
 
 @app.get("/")
