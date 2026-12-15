@@ -60,7 +60,7 @@ class Astra:
     """codex app-server 하나를 켜 두고 같은 대화를 이어 간다."""
 
     def __init__(self, url, model, effort):
-        tool = {t: {"approval_mode": "approve"} for t in ("edith", "edith_stop", "edith_status")}
+        tool = {t: {"approval_mode": "approve"} for t in ("edith", "edith_cup", "edith_stop", "edith_status")}
         self.log = open(HERE.parent / "out/listen_codex.log", "w") if (HERE.parent / "out").is_dir() else subprocess.DEVNULL
         self.p = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, cwd=HERE)
         self.n, self.wait, self.lock = 0, {}, threading.Lock()
