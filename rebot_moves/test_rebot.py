@@ -9,6 +9,7 @@ from live import Live
 from rebot import Robot, RobotError
 
 HOME = [-90.6, 41.0, 49.9, -48.9, 0.8, -0.3, 0]
+REST = [-88.2, 0, 0, 0.3, -2.0, 1.0, 0]
 LIMITS = [(-150, 150), (0, 180), (0, 180), (-90, 90), (-90, 90), (-90, 90), (0, 345)]
 QUICK = {"t": {"meaning": "시험", "steps": [{"t": 0.3, "q": [0, 0, 0, 8, 0, 0], "grip": 0.2}, {"t": 0.3, "q": [0] * 6}]},
          "far": {"meaning": "한계 밖", "steps": [{"t": 1, "q": [0, -60, 0, 0, 0, 0]}]}}
@@ -32,7 +33,7 @@ class Fake:
                 self.wfile.write(data)
 
             def do_GET(self):
-                self.reply({"initial": HOME} if self.path == "/api/pose" else fake.state())
+                self.reply({"initial": HOME, "rest": REST} if self.path == "/api/pose" else fake.state())
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -43,8 +44,9 @@ class Fake:
                         fake.target[int(i)] = v
                     if len(fake.sent) == 4 and fake.interrupt:
                         fake.interrupt()
-                elif self.path == "/api/pose/initial/go":
-                    fake.target = list(HOME)
+                elif self.path in ("/api/enable", "/api/disable"):
+                    fake.status = "enabled" if self.path == "/api/enable" else "ready"
+                    fake.off_at = list(fake.target)
                 elif self.path == "/api/hold":
                     fake.holds += 1
                 self.reply(fake.state())
@@ -85,16 +87,16 @@ class Gesture(unittest.TestCase):
         self.refuses(self.fake(), "한계", "far")
         f = self.fake()
         f.status = "ready"
-        self.refuses(f, "토크", "t")
+        self.refuses(f, "ready 로 먼저 켜세요", "t")
         f = self.fake()
         f.target[1] += 10
-        self.refuses(f, "초기 자세가 아닙니다", "t")
+        self.refuses(f, "대기 자세가 아닙니다", "t")
 
-    def test_real_robot_needs_a_person_and_starts_small(self):
+    def test_real_robot_needs_a_person_and_uses_real_defaults(self):
         f = self.fake("real")
         self.refuses(f, "실물", "t")
         f.robot.gesture("t", confirmed=True)
-        self.assertAlmostEqual(max(t["3"] for t in f.sent), -44.9, places=1)  # 절반 크기
+        self.assertAlmostEqual(max(t["3"] for t in f.sent), -40.9, places=1)  # 원래 크기(REAL_SIZE)
         self.assertTrue(all("6" not in t for t in f.sent))  # 집게는 그대로
 
     def test_lets_go_when_someone_else_takes_over(self):
@@ -115,6 +117,59 @@ class Gesture(unittest.TestCase):
                 self.assertLess(fastest, 60, name)
                 if not r.moves[name].get("loop"):  # 되풀이 동작은 다음 동작이나 finish 가 끝낸다
                     self.assertEqual([round(v, 1) for v in plan[-1][:6]], HOME[:6], name)
+
+    # ---- 켜고 끄기
+    def test_ready_then_off(self):
+        f = self.fake("real")
+        f.status, f.target = "ready", list(REST[:6]) + [169.5]
+        with self.assertRaisesRegex(RobotError, "실물"):
+            f.robot.ready()
+        self.assertEqual((f.status, len(f.sent)), ("ready", 0))
+        f.robot.ready(confirmed=True)
+        self.assertEqual([round(v, 1) for v in f.target[:6]], HOME[:6])
+        f.robot.off()
+        self.assertEqual(f.status, "ready")
+        self.assertEqual([round(v, 1) for v in f.off_at[:6]], REST[:6])  # 접은 자세에서만 힘을 뺀다
+        self.assertEqual(f.target[6], 169.5)  # 집게는 그대로
+
+    def test_never_cuts_torque_when_not_folded(self):
+        f = self.fake()
+        state = f.state
+
+        def stuck():  # 팔꿈치가 걸려 끝까지 접히지 않는다
+            s = state()
+            s["joints"][2]["pos"] = max(8.0, s["joints"][2]["pos"])
+            return s
+
+        f.state = stuck
+        with self.assertRaisesRegex(RobotError, "끄지 않았습니다"):
+            f.robot.off()
+        self.assertEqual(f.status, "enabled")
+
+    def test_stops_when_something_blocks_the_arm(self):
+        f = self.fake()
+        state = f.state
+        f.state = lambda: {**state(), "joints": [{**j, "pos": j["pos"] if i != 2 else max(30.0, j["pos"])} for i, j in enumerate(state()["joints"])]}
+        with self.assertRaisesRegex(RobotError, "뒤처져"):
+            f.robot.off()
+        self.assertEqual((f.status, f.holds), ("enabled", 1))
+
+    def test_does_not_start_from_an_unknown_pose(self):
+        f = self.fake()
+        f.target[1] = 90
+        for act in (f.robot.ready, f.robot.off):
+            with self.assertRaises(RobotError):
+                act()
+        self.assertEqual((f.status, len(f.sent)), ("enabled", 0))
+
+    def test_live_off_waits_for_the_gesture(self):
+        f, live = self.live()
+        live.gesture("think")
+        time.sleep(0.4)
+        live.off()
+        self.assertEqual([round(v, 1) for v in f.off_at[:6]], REST[:6])
+        with self.assertRaises(RobotError):
+            live.gesture("ack")
 
     # ---- 실시간으로 끼워 넣기
     def live(self, mode="sim", **k):

@@ -9,7 +9,7 @@
 import threading
 import time
 
-from rebot import TICK, Robot, RobotError
+from rebot import REAL_PACE, REAL_SIZE, TICK, Robot, RobotError, move_body, ratio
 
 LOOP_MAX = 30.0  # 초. think 같은 되풀이 동작도 이만큼이면 스스로 끝낸다
 HOLDING = 10.0   # 도. 집게가 명령보다 이만큼 덜 닫혔으면 무언가를 쥔 것이다
@@ -20,7 +20,7 @@ class Live:
         """real_minutes: 실물일 때 사람이 주변을 확인했고 이만큼의 시간 동안 허락한다는 뜻. 0 이면 실물은 움직이지 않는다."""
         self.robot = robot or Robot()
         self.robot.moves["_home"] = {"meaning": "초기 자세로", "steps": [{"t": 0.7, "q": [0] * 6, "grip": 0}]}
-        self.until = time.monotonic() + 60 * real_minutes
+        self.minutes, self.until = real_minutes, time.monotonic() + 60 * real_minutes
         self.lock, self.wake = threading.RLock(), threading.Condition()
         self.job = None            # (이름, 계획, 되풀이 끝나는 시각)
         self.now = self.speed = None  # 마지막으로 보낸 자세와 속도
@@ -57,6 +57,14 @@ class Live:
         while self.playing and time.monotonic() < end:
             time.sleep(0.05)
 
+    def leave(self):
+        """프로그램이 곧 꺼질 때. 하던 제스처를 놓고, 초기 자세로 돌아가는 일은 대시보드에 맡긴다(우리가 없어도 끝까지 간다)."""
+        with self.lock:
+            if self.playing and not self.stopped:
+                self.stopped = True
+                self.job = None
+                self._go_home(30)
+
     def stop(self):
         self.stopped = True  # 보내는 쪽이 이것부터 본다
         with self.lock:
@@ -69,8 +77,7 @@ class Live:
             self._allowed(self.robot.state())
             self.job = self.playing = None
             before = self.robot.state()["speed"]
-            self.robot._call("/api/speed", {"speed": 40})
-            self.robot._call("/api/pose/initial/go", {})
+            self._go_home(40)
             self.stopped = False
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -84,6 +91,24 @@ class Live:
         raise RobotError("초기 자세에 제때 도착하지 못했습니다. " + s["message"])
 
     # ---- 안쪽
+    def _go_home(self, speed):
+        """대시보드에 대기 자세를 목표로 맡긴다. 대시보드의 초기 자세 버튼은 집게까지 닫아서 쓰지 않는다."""
+        self.robot._call("/api/move", {"targets": {str(i): v for i, v in enumerate(self.robot.initial())}, "speed": speed})
+
+    def off(self):
+        """하던 제스처를 접고, 접은 자세로 돌아가 확인한 뒤 토크를 끈다. 다시 켜는 일은 사람이 ready 로 한다."""
+        if self.stopped:
+            raise RobotError("정지한 상태입니다. 사람이 괜찮다고 하면 home 으로 대기 자세에 둔 뒤 끄세요")
+        self.finish()
+        with self.lock:
+            s = self.robot.state()
+            g = s["joints"][6]
+            if g["pos"] - g["target"] > HOLDING:
+                raise RobotError("집게가 물건을 쥐고 있어 접지 않습니다. 먼저 내려놓으세요")
+            if s["status"] == "enabled":
+                self._allowed(s)
+            return self.robot.off()
+
     def _allowed(self, s):
         if s["mode"] != "sim" and time.monotonic() > self.until:
             raise RobotError("실물 로봇을 움직일 허락이 없거나 시간이 지났습니다. 사람이 주변을 확인하고 다시 켜야 합니다")
@@ -95,14 +120,14 @@ class Live:
             s, home = self.robot.state(), self.robot.initial()
             self._allowed(s)
             g = s["joints"][6]
-            if g["pos"] - g["target"] > HOLDING:
+            if g["pos"] - g["target"] > HOLDING and not self.robot.moves[name].get("holding"):
                 raise RobotError("집게가 물건을 쥐고 있어 제스처를 하지 않습니다. 먼저 내려놓으세요")
             if not self.playing:
                 self.robot._ready(s, home)  # 초기 자세가 아니면 거절
             real = s["mode"] != "sim"
-            size = 0.5 if real else 1.0
+            size, pace = (REAL_SIZE, REAL_PACE) if real else (1.0, 1.0)
             start, speed = (self.now, self.speed) if self.playing else (None, None)
-            plan = self.robot._plan(name, s, home, size, size, not real, start, speed)
+            plan = self.robot._plan(name, s, home, size, pace, not real, start, speed)
             loop = time.monotonic() + LOOP_MAX if self.robot.moves[name].get("loop") else 0
             with self.wake:
                 self.job, self.playing = (name, plan, loop), name
@@ -139,15 +164,15 @@ class Live:
                             return
                         s, home = self.robot.state(), self.robot.initial()
                         nxt = name if time.monotonic() < loop else "_home"
-                        size = 0.5 if s["mode"] != "sim" else 1.0
-                        job = self.job = (nxt, self.robot._plan(nxt, s, home, size, size, size == 1.0, self.now), loop if nxt == name else 0)
+                        real = s["mode"] != "sim"
+                        size, pace = (REAL_SIZE, REAL_PACE) if real else (1.0, 1.0)
+                        job = self.job = (nxt, self.robot._plan(nxt, s, home, size, pace, not real, self.now), loop if nxt == name else 0)
                         k, plan = 0, job[1]
-                    self.robot._watch(sent)
+                    s = self.robot._watch(sent)
                     q = [round(v, 3) for v in plan[k]]
                     v = [(a - b) / TICK for a, b in zip(q, sent)]
                     moved = [i for i in range(7) if i < 6 or abs(v[i]) > 1e-3]
-                    rate = min(60.0, max(5.0, 1.15 * max(map(abs, v[:6]))))
-                    self.robot._call("/api/move", {"targets": {str(i): q[i] for i in moved}, "speed": round(rate, 1)})
+                    self.robot._call("/api/move", move_body({str(i): q[i] for i in moved}, v, ratio(s["joints"])))
                     sent = q
                     self.now, self.speed, k = q, v, k + 1
                 tick = max(tick + TICK, time.monotonic() - TICK)
