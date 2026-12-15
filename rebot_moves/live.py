@@ -126,6 +126,14 @@ class Live:
             if g["pos"] - g["target"] > HOLDING and not self.robot.moves[name].get("holding"):
                 raise RobotError("집게가 물건을 쥐고 있어 제스처를 하지 않습니다. 먼저 내려놓으세요")
             if not self.playing:
+                for _ in range(20):  # 앞 동작의 명령은 끝났는데 팔이 막 멎는 중이면 잠깐 기다린다
+                    if self.stopped or any(abs(j["target"] - h) > 0.5 for j, h in zip(s["joints"], home)) or not (
+                            s["moving"] or any(abs(j["pos"] - h) > 6 for j, h in zip(s["joints"], home))):
+                        break
+                    time.sleep(0.1)
+                    s = self.robot.state()
+                if self.stopped:
+                    raise RobotError("정지했습니다")
                 self.robot._ready(s, home)  # 초기 자세가 아니면 거절
             real = s["mode"] != "sim"
             size, pace = (REAL_SIZE, REAL_PACE) if real else (1.0, 1.0)

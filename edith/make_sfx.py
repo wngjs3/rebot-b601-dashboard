@@ -27,11 +27,24 @@ SAY = {
     "sad":      [(.30, 900, 560, 25), (.10, 0, 0), (.44, 620, 300, 35)],
     "done":     [(.08, 800, 1100), (.04, 0, 0), (.08, 1000, 1400), (.04, 0, 0), (.22, 1300, 1900, 25)],
     "wake":     [(.50, 180, 700, 30), (.06, 0, 0), (.08, 700, 1400), (.18, 1400, 1100)],
+    # 진행자가 아스트라를 기다리지 않고 바로 내는 소리
+    "hear":     [(.06, 800, 1200), (.14, 1200, 1800)],
+    "got":      [(.06, 600, 1600), (.12, 1600, 1150)],
+    "hum1":     [(.11, 520, 640), (.05, 0, 0), (.09, 640, 560), (.05, 0, 0), (.16, 600, 820, 20)],
+    "hum2":     [(.18, 480, 430, 25), (.09, 0, 0), (.14, 500, 720)],
+    "hum3":     [(.07, 700, 560), (.04, 0, 0), (.07, 620, 760), (.04, 0, 0), (.07, 760, 600), (.04, 0, 0), (.13, 620, 900)],
+    "hum4":     [(.24, 420, 560, 30), (.08, 0, 0), (.10, 900, 700)],
+    "peep1":    [(.07, 900, 1300), (.10, 1300, 1100)],
+    "peep2":    [(.09, 1000, 800), (.07, 0, 0), (.11, 900, 1400)],
+    "peep3":    [(.06, 1200, 1500), (.04, 0, 0), (.06, 1200, 1600)],
+    "peep4":    [(.16, 700, 1000, 30)],
     "sleep":    [(.20, 900, 700), (.08, 0, 0), (.60, 600, 160, 20)],
 }
 
+QUIET = {"hum": 0.5, "pee": 0.3}  # 혼잣말은 작게
 
-def sing(notes):
+
+def sing(notes, loud=1.0):
     out, ph, motor, last = [], 0.0, 0.0, 400
     for sec, a, b, *shake in notes:
         n = int(sec * RATE)
@@ -50,7 +63,7 @@ def sing(notes):
             whir = (.10 * math.sin(motor) + .06 * math.sin(3 * motor) + .04 * math.sin(7 * motor))  # 밑에 깔리는 모터 소리
             out.append(math.tanh(1.1 * v * amp) * .62 + whir)
     edge = int(.03 * RATE)
-    return array.array("h", (int(30000 * v * min(1, i / edge, (len(out) - i) / edge)) for i, v in enumerate(out)))
+    return array.array("h", (int(30000 * loud * v * min(1, i / edge, (len(out) - i) / edge)) for i, v in enumerate(out)))
 
 
 if __name__ == "__main__":
@@ -59,5 +72,5 @@ if __name__ == "__main__":
     for name, notes in SAY.items():
         with wave.open(str(folder / f"{name}.wav"), "wb") as w:
             w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
-            w.writeframes(sing(notes).tobytes())
+            w.writeframes(sing(notes, QUIET.get(name[:3], 1.0)).tobytes())
     print(f"기계 소리 {len(SAY)}개를 sfx/ 에 적었습니다")

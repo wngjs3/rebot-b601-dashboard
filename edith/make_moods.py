@@ -74,9 +74,28 @@ MOODS = {
     "sleep": S(label="잘 자", face=S(w=130, h=12, lip="o", mw=36, mo=.12, dy=14, fx=["zzz"])),
 }
 
+# 진행자가 아스트라를 기다리지 않고 스스로 쓰는 표정. 에이전트에게는 보이지 않는다
+INNER = {
+    "hear": S(hold=15, face=S(w=150, h=206, lip="o", mw=40, mo=.1, zoom=1.14, dy=6, tilt=-5, blush=.3)),
+    "got": S(hold=1, face=S(eyes="shock", w=160, h=206, lip="o", mw=60, mo=.5, zoom=1.16, dy=-10), beats=[[.38, S(smile=1, w=146, lip="cat", mw=90, blush=.6, bob=.5)]]),
+    "muse1": S(hold=2.5, face=S(w=130, h=160, lid=.3, odd=.2, gx=.8, gy=-.8, tilt=5, lip="zig", mw=70, mc=-4, fx=["?"])),
+    "muse2": S(hold=2.5, face=S(w=130, h=160, lid=.3, odd=-.2, gx=-.8, gy=-.8, tilt=-6, lip="cat", mw=70, tongue=.5, fx=["?"])),
+    "muse3": S(hold=2.5, face=S(eyes="spiral", w=140, lip="zig", mw=90, mc=-4, fx=["sweat"])),
+    "muse4": S(hold=2.5, face=S(w=150, h=44, lip="zig", mw=110, mc=6, tilt=4, bob=.3)),
+    "muse5": S(hold=2.5, face=S(w=140, h=190, gx=-.9, gy=.2, lip="o", mw=34, mo=.1), beats=[[.5, S(w=140, h=190, gx=.9, gy=.2, lip="o", mw=34, mo=.1)]]),
+    "peek1": S(hold=2.4, face=S(w=126, h=180, gx=-1.1, tilt=-6, mw=60), beats=[[.5, S(w=126, h=180, gx=1.1, tilt=6, mw=60)]]),
+    "peek2": S(hold=2.4, face=S(eyes="puppy", w=160, h=200, lip="cat", mw=80, zoom=1.22, dy=8, blush=.7)),
+    "peek3": S(hold=2.4, face=S(w=140, h=150, lid=.34, slant=-8, gx=.6, lip="cat", mw=120), beats=[[.4, S(eyes="cross", w=130, lip="cat", mw=110, tongue=1, blush=.7)]]),
+    "peek4": S(hold=2.4, face=S(w=130, h=60, lip="o", mw=90, mo=1.1, dy=-6, fx=["joy"]), beats=[[.6, S(w=122, h=176, mw=76)]]),
+    "peek5": S(hold=2.4, face=S(smile=1, w=140, mw=100, mc=26, blush=.8, bob=.6, fx=["note"])),
+    "peek6": S(hold=2.4, face=S(w=130, h=160, gy=-1.0, dy=34, lip="o", mw=40, mo=.1, fx=["?"])),
+    "glow": S(hold=3, face=S(smile=.9, w=134, mw=96, mc=24, blush=.8), beats=[[.6, S()]]),
+}
+
 if __name__ == "__main__":
     out = Path(__file__).with_name("moods.json")
     rows = ",\n".join(f"    {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}" for k, v in MOODS.items())
-    out.write_text('{\n  "how": "make_moods.py 가 만든다. face 는 처음 모습, beats 는 동작 길이의 어느 때(0~1)에 바뀌는 모습. move 는 rebot_moves 의 제스처.",\n  "moods": {\n' + rows + "\n  }\n}\n", encoding="utf-8")
+    own = ",\n".join(f"    {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}" for k, v in INNER.items())
+    out.write_text('{\n  "how": "make_moods.py 가 만든다. face 는 처음 모습, beats 는 동작 길이의 어느 때(0~1)에 바뀌는 모습. move 는 rebot_moves 의 제스처.",\n  "moods": {\n' + rows + '\n  },\n  "inner": {\n' + own + "\n  }\n}\n", encoding="utf-8")
     json.loads(out.read_text(encoding="utf-8"))
-    print(f"기분 {len(MOODS)}개를 {out.name} 에 적었습니다")
+    print(f"기분 {len(MOODS)}개와 진행자용 표정 {len(INNER)}개를 {out.name} 에 적었습니다")
