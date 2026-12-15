@@ -67,14 +67,6 @@
       </div>
       <div id="msg"></div>
     </section>
-    <section style="margin-top:14px">
-      <h2>DREAM API (Dream Labs)</h2>
-      <div class="row">
-        <input type="text" id="d-prompt" placeholder="작업 지시 (예: pick up the red cube)" style="flex:1; min-width:180px">
-        <button id="d-start">정책 시작</button><button id="d-stop">정지</button>
-      </div>
-      <div class="dim" id="d-status">—</div>
-    </section>
   </div>
   <section>
     <h2>조인트 제어</h2>
@@ -102,6 +94,36 @@
     <p class="dim">실시간 모드 OFF: 슬라이더/숫자로 목표를 정한 뒤 「시작」을 누르면 이동합니다. ON: 슬라이더를 움직이는 즉시 로봇이 따라옵니다. 모든 이동은 조인트 한계와 속도 제한 안에서만 실행됩니다.</p>
   </section>
 </main>
+<section style="margin:0 14px 14px">
+  <h2>DREAM-1 (Dream Labs) — 카메라 + 지시문 → 관절 목표</h2>
+  <div class="row">
+    <select id="cam-sel" style="background:#0b0e12;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px;max-width:260px"></select>
+    <button id="cam-on">카메라 켜기</button><button id="cam-off">끄기</button>
+    <input type="text" id="d-prompt" value="use the right arm to pick up the red cube and put it in the yellow square" style="flex:1; min-width:240px">
+    <label class="dim"><input type="checkbox" id="d-mock"> 모의 응답(키 없이 시험)</label>
+    <button class="primary" id="d-start">정책 시작</button><button id="d-stop">정지</button>
+  </div>
+  <div class="dim" id="d-status" style="margin-bottom:10px">—</div>
+  <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px">
+    <div>
+      <h2>입력 ① 영상 — 왼쪽: 카메라 원본 / 오른쪽: Dream-1 에 보낸 320×176</h2>
+      <div style="display:flex; gap:8px; align-items:flex-start">
+        <video id="cam-video" autoplay playsinline muted style="width:48%; border-radius:8px; background:#000"></video>
+        <img id="d-frame" alt="아직 보낸 프레임 없음" style="width:48%; border-radius:8px; background:#000; image-rendering:pixelated">
+      </div>
+      <div class="dim" id="d-frameinfo">손목 카메라 2대는 검은 화면으로 보냅니다 (카메라 없음).</div>
+    </div>
+    <div>
+      <h2>입력 ② 상태(state) + 지시문</h2>
+      <table id="d-state"></table>
+    </div>
+    <div>
+      <h2>출력 — 관절 목표 48줄 (q_r_chunk), 세로선 = 실행하는 30줄</h2>
+      <canvas id="d-chart" style="height:180px; cursor:default"></canvas>
+      <table id="d-out"></table>
+    </div>
+  </div>
+</section>
 <script>
 const $ = id => document.getElementById(id);
 let S = null, CFG = null, ws = null, live = false, goals = null, built = false;
@@ -193,13 +215,80 @@ $('b-restsave').onclick = async () => { if (!confirm('지금 자세를 토크를
 $('b-park').onclick = async () => { setLive(false); const s = await api('/api/park'); setGoals(s.joints.map(j => j.target)); };
 $('b-live').onclick = () => { if (!live) setGoals(S.joints.map(j => j.cmd)); setLive(!live); };
 $('speed').onchange = e => api('/api/speed', { speed: +e.target.value });
-$('d-start').onclick = async () => { await api('/api/dream/start', { prompt: $('d-prompt').value }); };
+// ---- Dream-1: 카메라 입력 + 디버그 ----
+let camStream = null, camTimer = null;
+const camCanvas = document.createElement('canvas'); camCanvas.width = 640; camCanvas.height = 360;
+async function listCams() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  const cur = $('cam-sel').value;
+  $('cam-sel').innerHTML = devs.map((d, i) => `<option value="${d.deviceId}">${d.label || '카메라 ' + (i + 1)}</option>`).join('');
+  // 아이폰(연속성 카메라)은 "○○ Camera" 처럼 기기 이름으로 뜬다: 맥 내장 카메라가 아닌 것을 기본 선택
+  const iphone = devs.find(d => d.label && !/macbook|facetime|built-in|내장/i.test(d.label));
+  $('cam-sel').value = cur || (iphone ? iphone.deviceId : (devs[0] || {}).deviceId || '');
+}
+function camStop() { if (camStream) camStream.getTracks().forEach(t => t.stop()); camStream = null; clearInterval(camTimer); $('cam-video').srcObject = null; }
+async function camStart() {
+  camStop();
+  const id = $('cam-sel').value;
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: id ? { exact: id } : undefined, width: 1280, height: 720 } });
+  } catch (e) { flash('카메라를 열 수 없습니다: ' + e.message); return; }
+  $('cam-video').srcObject = camStream;
+  await listCams();   // 권한을 받은 뒤에야 장치 이름이 보인다
+  const using = camStream.getVideoTracks()[0].getSettings().deviceId;
+  if (!id && $('cam-sel').value && $('cam-sel').value !== using) return camStart();   // 첫 권한 뒤: 맥 내장 대신 아이폰으로 다시 연다
+  $('cam-sel').value = using;
+  camTimer = setInterval(() => {   // 16:9 가운데를 잘라 초당 10장 서버로 보낸다
+    const v = $('cam-video'); if (!v.videoWidth) return;
+    const ar = 16 / 9, vw = v.videoWidth, vh = v.videoHeight;
+    const sw = Math.min(vw, vh * ar), sh = sw / ar;
+    camCanvas.getContext('2d').drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, 640, 360);
+    camCanvas.toBlob(b => b && fetch('/api/camera/overhead', { method:'POST', body:b }).catch(() => {}), 'image/jpeg', 0.85);
+  }, 100);
+}
+$('cam-on').onclick = camStart; $('cam-off').onclick = camStop;
+$('cam-sel').onchange = () => { if (camStream) camStart(); };
+if (navigator.mediaDevices) { listCams(); navigator.mediaDevices.ondevicechange = listCams; }
+else $('d-status').textContent = '이 브라우저에서는 카메라를 쓸 수 없습니다 (http://localhost 로 여세요).';
+
+$('d-start').onclick = () => api('/api/dream/start', { prompt: $('d-prompt').value, mock: $('d-mock').checked });
 $('d-stop').onclick = () => api('/api/dream/stop');
+const deg = r => (r * 180 / Math.PI).toFixed(1), JN = ['J1','J2','J3','J4','J5','J6'];
+const COL = ['#4da3ff','#3ddc84','#ffb020','#ff6b6b','#c58cff','#5fd6d6','#e6eaf0'];
+function drawChart(rows) {
+  const c = $('d-chart'), x = c.getContext('2d'), r = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  c.width = w * r; c.height = h * r; x.setTransform(r, 0, 0, r, 0, 0); x.clearRect(0, 0, w, h);
+  if (!rows) return;
+  const vals = rows.flatMap(row => row.slice(0, 6).map(v => v * 180 / Math.PI));
+  let lo = Math.min(...vals), hi = Math.max(...vals); if (hi - lo < 10) { const m = (hi + lo) / 2; lo = m - 5; hi = m + 5; }
+  const X = i => 30 + i * (w - 40) / (rows.length - 1), Y = v => 8 + (hi - v) * (h - 20) / (hi - lo);
+  x.strokeStyle = '#2a323d'; x.beginPath(); x.moveTo(X(29), 0); x.lineTo(X(29), h); x.stroke();
+  x.fillStyle = '#8a96a6'; x.font = '10px sans-serif'; x.fillText(hi.toFixed(0) + '°', 2, 12); x.fillText(lo.toFixed(0) + '°', 2, h - 6);
+  for (let j = 0; j < 6; j++) { x.strokeStyle = COL[j]; x.lineWidth = 2; x.beginPath();
+    rows.forEach((row, i) => { const y = Y(row[j] * 180 / Math.PI); i ? x.lineTo(X(i), y) : x.moveTo(X(i), y); }); x.stroke(); }
+}
 setInterval(async () => {
-  const d = await fetch('/api/dream').then(r => r.json()).catch(() => null); if (!d) return;
-  const cams = Object.entries(d.cameras).map(([k, v]) => `${k}(${v}s 전)`).join(', ') || '없음';
-  $('d-status').textContent = `상태: ${d.running ? '실행 중' : d.message} · API 키 ${d.has_key ? '있음' : '없음'} · 정책 설정 ${d.has_policy ? '있음' : '없음'} · 카메라 ${cams} · 호출 ${d.calls}회`;
-}, 2000);
+  const d = await fetch('/api/dream/debug').then(r => r.json()).catch(() => null); if (!d) return;
+  $('d-status').textContent = `상태: ${d.message} · 모델 ${d.checkpoint} · 팔 파일 ${d.arm_file}${d.arm_file_ok ? '' : ' (없음!)'} · API 키 ${d.has_key ? '있음' : '없음'} · 카메라 프레임 ${d.frame_age == null ? '없음' : d.frame_age + '초 전'} · 호출 ${d.calls}회`;
+  const tr = (k, v) => `<tr><td class="dim">${k}</td><td>${v}</td></tr>`;
+  if (d.input) {
+    $('d-frame').src = 'data:image/jpeg;base64,' + d.input.overhead_jpeg;
+    $('d-frameinfo').textContent = `t=${d.input.t}s · 프레임 나이 ${d.input.frame_age}s · 손목 2대: ${d.input.wrist}`;
+    const st = d.input.state;
+    $('d-state').innerHTML = tr('prompt', d.input.prompt) +
+      st['state.right_arm'].map((v, i) => tr('right_arm ' + JN[i], `${v.toFixed(3)} rad (${deg(v)}°)`)).join('') +
+      tr('right_grip', st['state.right_grip'][0].toFixed(2) + ' (0 닫힘 ~ 1 열림)') +
+      tr('left_arm / left_grip', '0 고정 / 1 (없는 팔)');
+  }
+  if (d.output) {
+    const o = d.output, f = o.rows[0], l = o.rows[o.rows.length - 1];
+    drawChart(o.rows);
+    $('d-out').innerHTML = tr('호출', `#${o.call} · 응답 ${o.latency_ms} ms · ${o.rows.length}줄${o.mock ? ' · 모의 응답' : ''}`) +
+      JN.map((n, i) => tr(`<span style="color:${COL[i]}">■</span> ${n} 첫줄 → 끝줄`, `${deg(f[i])}° → ${deg(l[i])}°`)).join('') +
+      tr('집게 첫줄 → 끝줄', `${f[6].toFixed(2)} → ${l[6].toFixed(2)}`) +
+      (o.eef_xyz_first ? tr('손끝 xyz (m) 첫줄 → 끝줄', `${o.eef_xyz_first.join(', ')} → ${o.eef_xyz_last.join(', ')}`) : '');
+  }
+}, 500);
 
 // ---- 3D 시각화 (URDF 기구학으로 순기구학 계산) ----
 const mul = (A, B) => A.map((_, r) => B[0].map((_, c) => A[r][0]*B[0][c] + A[r][1]*B[1][c] + A[r][2]*B[2][c] + (c === 3 ? A[r][3] : 0))).concat([[0,0,0,1]]).slice(0, 3);

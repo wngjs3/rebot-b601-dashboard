@@ -10,3 +10,6 @@ wheels/
 .venv
 .env
 config/dream_policy.json
+
+# Aria 뷰어가 저장한 영상
+aria_viewer/clips/

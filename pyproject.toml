@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Add your description here"
 requires-python = ">=3.11"
 dependencies = [
-    "dreamlabs-client>=1.1.22",
+    "dreamlabs==1.0.60",
+    "dreamlabs-client==1.1.22",
     "fastapi>=0.168.1",
     "motorbridge>=0.6.1",
     "pillow>=13.0.0",

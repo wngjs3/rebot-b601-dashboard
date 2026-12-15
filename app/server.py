@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -66,6 +67,7 @@ class Power(BaseModel):
 
 class DreamStart(BaseModel):
     prompt: str
+    mock: bool = False  # True 면 Dream-1 을 부르지 않고 가짜 응답으로 경로만 시험
 
 
 @app.get("/")
@@ -86,6 +88,10 @@ def state():
 @app.post("/api/connect")
 def connect(body: Connect):
     robot.connect(body.mode)
+    initial = ROOT / "config" / "initial_pose.json"
+    if body.mode == "sim" and initial.exists():
+        # 실물이 없을 때는 저장된 초기 자세에서 시작한다 (Dream-1 에 보내는 상태의 기준)
+        robot.driver.pos = [math.radians(d) for d in json.loads(initial.read_text())]
     return robot.state()
 
 
@@ -211,8 +217,14 @@ def dream_status():
 
 @app.post("/api/dream/start")
 def dream_start(body: DreamStart):
-    dream.start(body.prompt)
+    dream.start(body.prompt, body.mock)
     return dream.status()
+
+
+@app.get("/api/dream/debug")
+def dream_debug():
+    """Dream-1 에 마지막으로 보낸 입력(사진·상태·문장)과 받은 출력(관절 목표 48줄)."""
+    return {**dream.status(), **dream.debug}
 
 
 @app.post("/api/dream/stop")
