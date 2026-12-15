@@ -65,7 +65,13 @@ async function speak(m) {
   if (me === said) talk = { env: m.env, step: m.step, t0 };
 }
 function wake() {
-  if (!ac) { ac = new (window.AudioContext || webkitAudioContext)(); gain = ac.createGain(); gain.connect(ac.destination); }
+  if (!ac) {
+    try { navigator.audioSession.type = 'playback'; } catch (e) {}          // 아이폰이 무음 모드여도 소리가 난다
+    ac = new (window.AudioContext || webkitAudioContext)(); gain = ac.createGain(); gain.connect(ac.destination);
+    const o = ac.createOscillator(), v = ac.createGain(), t = ac.currentTime + .05;   // 소리가 켜졌다는 "뜌듀"
+    o.frequency.setValueAtTime(600, t); o.frequency.exponentialRampToValueAtTime(1500, t + .08); o.frequency.exponentialRampToValueAtTime(950, t + .22);
+    v.gain.setValueAtTime(.5, t); v.gain.linearRampToValueAtTime(0, t + .24); o.connect(v); v.connect(gain); o.start(t); o.stop(t + .25);
+  }
   ac.resume(); hint.remove(); if (mood === 'sleep') feel('calm');
 }
 addEventListener('pointerdown', wake);
