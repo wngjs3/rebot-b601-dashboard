@@ -23,7 +23,7 @@
     "sleep": {"label": "잘 자", "face": {"w": 130, "h": 12, "lip": "o", "mw": 36, "mo": 0.12, "dy": 14, "fx": ["zzz"]}}
   },
   "inner": {
-    "hear": {"hold": 15, "face": {"w": 150, "h": 206, "lip": "o", "mw": 40, "mo": 0.1, "zoom": 1.14, "dy": 6, "tilt": -5, "blush": 0.3}},
+    "hear": {"hold": 15, "face": {"eyes": "puppy", "w": 160, "h": 200, "lip": "o", "mw": 40, "mo": 0.1, "zoom": 1.1, "dy": 10, "tilt": -4, "blush": 0.5}},
     "got": {"hold": 1, "face": {"eyes": "shock", "w": 160, "h": 206, "lip": "o", "mw": 60, "mo": 0.5, "zoom": 1.16, "dy": -10}, "beats": [[0.38, {"smile": 1, "w": 146, "lip": "cat", "mw": 90, "blush": 0.6, "bob": 0.5}]]},
     "muse1": {"hold": 2.5, "face": {"w": 130, "h": 160, "lid": 0.3, "odd": 0.2, "gx": 0.8, "gy": -0.8, "tilt": 5, "lip": "zig", "mw": 70, "mc": -4, "fx": ["?"]}},
     "muse2": {"hold": 2.5, "face": {"w": 130, "h": 160, "lid": 0.3, "odd": -0.2, "gx": -0.8, "gy": -0.8, "tilt": -6, "lip": "cat", "mw": 70, "tongue": 0.5, "fx": ["?"]}},

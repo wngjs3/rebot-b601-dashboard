@@ -36,6 +36,7 @@ from rebot import Robot, RobotError  # noqa: E402
 
 STEP = 0.03          # 초. 입 모양을 바꾸는 간격
 RATE = 22050
+WATCH_MORE = 4  # 초. 반응이 끝난 뒤에도 잠깐 더 쳐다본다
 THINK_MAX, LISTEN_MAX = 40, 15  # 초. 답이 안 오면 이만큼만 기다리고 평소로 돌아간다
 ARM_AFTER = 0.12     # 초. 얼굴이 먼저, 팔은 조금 뒤에
 
@@ -44,6 +45,7 @@ class Edith:
     def __init__(self, robot_url, real_minutes, voice, speaker):
         self.moods = json.loads((HERE / "moods.json").read_text(encoding="utf-8"))["moods"]
         self.inner = json.loads((HERE / "moods.json").read_text(encoding="utf-8")).get("inner", {})  # 진행자만 쓰는 표정
+        self.watch, self.gaze = 0.0, None  # 언제까지 사람을 쳐다볼지, 지금 보는 쪽
         self.stage, self.phase, self.since, self.next, self.last = threading.RLock(), "idle", 0.0, time.monotonic() + 5, ""
         self.live = Live(Robot(robot_url), real_minutes)
         self.voice, self.speaker, self.player = voice, speaker, None
@@ -98,7 +100,9 @@ class Edith:
     def hear(self, phase, level=0.0, move=False):
         """아스트라를 기다리지 않는 반응. 부르는 쪽이 순간만 알려 주면 얼굴과 소리가 이어진다."""
         if phase == "level":
-            if self.phase == "listen":
+            if self.phase == "idle":  # 사람이 말하는 동안에는 혼잣말을 미룬다. 마이크에 섞이면 받아쓰기가 틀린다
+                self.next = max(self.next, time.monotonic() + 4)
+            if self.phase != "think":
                 self.send("level", {"v": max(0.0, min(1.0, float(level)))})
             return self.phase
         if phase not in ("listen", "think", "idle"):
@@ -117,6 +121,17 @@ class Edith:
         elif phase == "listen" or self.live.playing == "think":  # 듣는 동작은 끊지 않고 마저 하게 둔다
             threading.Thread(target=self._rest, daemon=True).start()
         return self.phase
+
+    def look(self, x, y=0.0):
+        """카메라가 알려 준 사람 쪽. 부른 뒤부터 반응이 끝나고 조금 더까지만 쳐다본다."""
+        watch = self.phase in ("listen", "think", "react") or self.phase == "idle" and time.monotonic() < self.watch
+        if self.phase in ("listen", "think", "react"):
+            self.watch = time.monotonic() + WATCH_MORE
+        now = [max(-1.2, min(1.2, float(x))), max(-1.0, min(1.0, float(y)))] if watch and x is not None else None
+        if now or self.gaze:
+            self.send("look", {"at": now})
+        self.gaze = now
+        return watch
 
     def _show(self, turn, mood, sound=""):
         with self.stage:
@@ -162,7 +177,7 @@ class Edith:
                         self._enter("idle")
                         self.send("feel", {"mood": "calm"})
                 elif self.phase == "idle":
-                    self._show(self.turn, self._pick("peek"), self._tune("peep") if random.random() < 0.45 else "")
+                    self._show(self.turn, self._pick("peek"), self._tune("peep"))
                     back, self.next = now + 2.4, now + random.uniform(6, 12)
                 else:
                     self.next = now + 1
@@ -465,6 +480,8 @@ def handler(edith):
                 b = json.loads(raw or b"{}")
                 if self.path == "/act":
                     return self.out(edith.act(b["mood"], b.get("say"), b.get("move", True)))
+                if self.path == "/look":
+                    return self.out({"watching": edith.look(b.get("x"), b.get("y") or 0)})
                 if self.path == "/phase":
                     return self.out({"phase": edith.hear(b["phase"], b.get("level", 0), b.get("move", False))})
                 if self.path == "/cup":
@@ -476,8 +493,10 @@ def handler(edith):
                 if self.path == "/home":
                     if edith.picking:
                         raise RobotError("컵을 집는 중입니다. 먼저 멈추세요")
-                    edith.live.home()
-                    edith.wake_up()
+                    try:
+                        edith.live.home()
+                    finally:
+                        edith.wake_up()  # 팔이 없거나 못 돌아가도 얼굴은 깨운다. 팔은 정지한 채다
                     return self.out({"ok": "대기 자세입니다"})
                 self.out({"error": "없는 주소입니다"}, code=404)
             except (ValueError, KeyError, TypeError, AttributeError, RobotError) as e:
