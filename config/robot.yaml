@@ -1,0 +1,37 @@
+# Seeed reBot Arm B601-RS (RobStride) — 대시보드 설정
+# 단위: 각도 deg, 속도 deg/s
+# 출처: Seeed wiki(모터/ID/1Mbps), LAN-GER/rebot_control config(kp/kd, host_id),
+#       Seeed-Projects/reBotArm_control_py URDF(조인트 한계·기구학)
+
+can:
+  channel: can0      # macOS 에서는 PCAN_USBBUS1 로 매핑됨 (motorbridge)
+  host_id: 0xFD
+
+control:
+  hz: 100                 # 제어 루프 / MIT 명령 주기
+  default_speed: 20       # 기본 속도 제한 (deg/s)
+  max_speed: 60           # UI/API 로 올릴 수 있는 상한 (deg/s)
+  follow_error_deg: 25    # 명령-실측 오차가 이보다 크면 현재 위치에서 정지(hold)
+  limit_tolerance_deg: 5  # 연결 시 실측이 한계를 이만큼 벗어나 있으면 토크 ON 차단
+  temp_warn_c: 80
+
+# 소프트 한계 = wiki 표기 범위와 URDF limit 중 좁은 쪽.
+# (SDK 자체에는 소프트 한계가 없으므로 여기서 건다. 실기 방향/영점이 다르면 수정)
+joints:
+  - {name: J1, motor_id: 1, model: rs-06, kp: 50,  kd: 3,  min: -150, max: 150}
+  - {name: J2, motor_id: 2, model: rs-06, kp: 150, kd: 10, min: 0,    max: 180}
+  - {name: J3, motor_id: 3, model: rs-06, kp: 150, kd: 10, min: 0,    max: 180}
+  - {name: J4, motor_id: 4, model: rs-00, kp: 50,  kd: 5,  min: -90,  max: 90}
+  - {name: J5, motor_id: 5, model: rs-00, kp: 50,  kd: 4,  min: -90,  max: 90}
+  - {name: J6, motor_id: 6, model: rs-00, kp: 50,  kd: 4,  min: -90,  max: 90}
+  - {name: Gripper, motor_id: 7, model: rs-00, kp: 50, kd: 4, min: 0, max: 345}
+
+# 시각화용 기구학 (URDF rebot_rs.urdf 의 joint origin xyz/rpy, axis). 단위 m, rad
+kinematics:
+  - {xyz: [-0.00034283, -0.00098683, 0.075], rpy: [0, 0, 0],       axis: [0, 0, -1]}
+  - {xyz: [0.020343, 0.027237, 0.07],        rpy: [-1.5708, 0, 0], axis: [0, 0, 1]}
+  - {xyz: [-0.236, 0, 0],                    rpy: [0, 0, 0],       axis: [0, 0, -1]}
+  - {xyz: [0.228, -0.072746, 0.0045],        rpy: [0, 0, 0],       axis: [0, 0, -1]}
+  - {xyz: [0.087, -0.048, -0.03075],         rpy: [-1.5708, 0, 0], axis: [0, 0, -1]}
+  - {xyz: [0.0365, 0, 0.048],                rpy: [0, 1.5708, 0],  axis: [0, 0, -1]}
+tool: {xyz: [0, 0, 0.16621]}
