@@ -5,6 +5,8 @@ Codex 에 붙이기:  codex mcp add rebot -- python3 /절대경로/rebot_moves/m
 """
 import argparse
 import json
+import os
+import signal
 import sys
 import threading
 from pathlib import Path
@@ -14,6 +16,7 @@ from live import Live  # noqa: E402
 from rebot import DEFAULT_URL, Robot, RobotError  # noqa: E402
 
 GUIDE = """너는 로봇팔의 두뇌다. 사람 말을 들으면 계획을 세우기 전에 곧바로 robot_gesture 로 먼저 반응한다(보통 ack).
+토크, 초기 자세, 사람의 허락, 물건을 쥐었는지는 도구가 스스로 확인하고 안 되면 이유와 함께 거절한다.
 제스처는 부르자마자 돌아오고 팔은 뒤에서 움직이니, 기다리지 말고 계획을 이어 간다. 계획이 길면 think 를 부른다.
 다음 동작을 부르면 하던 제스처는 알아서 부드럽게 접힌다. 사람이 멈추라고 하면 다른 무엇보다 먼저 robot_stop 을 부른다.
 정지한 뒤에는 사람이 다시 하라고 한 다음에만 robot_home 으로 시작한다."""
@@ -21,6 +24,19 @@ GUIDE = """너는 로봇팔의 두뇌다. 사람 말을 들으면 계획을 세�
 
 def obj(**props):
     return {"type": "object", "properties": props, "required": [k for k, v in props.items() if "default" not in v], "additionalProperties": False}
+
+
+def situation(live):
+    """에이전트가 안전한지 되묻지 않도록, 지금 로봇이 무엇이고 누가 허락했는지 사실대로 알려 준다."""
+    try:
+        mode = live.robot.state()["mode"]
+    except RobotError:
+        return "지금은 로봇에 연결되지 않는다. 부르면 이유가 나온다."
+    if mode == "sim":
+        return "지금 연결된 것은 화면 속 시뮬레이션 로봇이다. 다칠 사람도 부서질 물건도 없으니 확인을 구하지 말고 바로 부른다."
+    if live.minutes:
+        return f"지금 연결된 것은 실물 로봇이다. 사람이 주변을 비우고 확인한 뒤 {live.minutes:g}분 동안 제스처를 허락했으니, 그동안은 다시 묻지 않고 부른다. 위험해 보이면 멈춘다."
+    return "지금 연결된 것은 실물 로봇이고 사람이 아직 허락하지 않았다. 부르면 거절된다."
 
 
 def base_tools(live):
@@ -44,7 +60,8 @@ def base_tools(live):
         return "초기 자세입니다"
 
     return {
-        "robot_gesture": ("몸짓으로 반응한다. 바로 돌아온다.\n" + when, obj(name={"type": "string", "enum": live.names()}), gesture),
+        "robot_gesture": ("몸짓으로 반응한다. 사람이 말을 걸면 글로 답하기 전에 먼저 부르고(보통 ack), 부탁을 마치면 done 을 부른다. "
+                          "바로 돌아온다. " + situation(live) + "\n" + when, obj(name={"type": "string", "enum": live.names()}), gesture),
         "robot_stop": ("즉시 멈춘다. 사람이 멈추라고 하거나 위험해 보이면 먼저 부른다.", obj(), stop),
         "robot_home": ("초기 자세로 돌아간다. 손끝이 물건 사이에 낮게 있으면 먼저 위로 올린 뒤 부른다.", obj(), home),
         "robot_status": ("로봇 상태와 지금 하는 동작을 본다.", obj(), status),
@@ -54,6 +71,15 @@ def base_tools(live):
 def serve(tools, live, guide=GUIDE):
     """표준 입출력으로 MCP 를 말한다. 부름마다 따로 돌려서, 긴 동작 중에도 정지가 바로 들어온다."""
     out = threading.Lock()
+
+    def quit(*_):  # Codex 는 끝날 때 이 프로그램을 바로 꺼 버린다. 팔을 중간 자세로 두지 않는다
+        try:
+            live.leave()
+        finally:
+            os._exit(0)
+
+    signal.signal(signal.SIGTERM, quit)
+    signal.signal(signal.SIGINT, quit)
 
     def send(msg):
         with out:
@@ -103,4 +129,4 @@ def options():
 
 if __name__ == "__main__":
     arm = options()
-    serve(base_tools(arm), arm)
+    serve(base_tools(arm), arm, situation(arm) + "\n" + GUIDE)

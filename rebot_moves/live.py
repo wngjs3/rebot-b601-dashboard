@@ -20,7 +20,7 @@ class Live:
         """real_minutes: 실물일 때 사람이 주변을 확인했고 이만큼의 시간 동안 허락한다는 뜻. 0 이면 실물은 움직이지 않는다."""
         self.robot = robot or Robot()
         self.robot.moves["_home"] = {"meaning": "초기 자세로", "steps": [{"t": 0.7, "q": [0] * 6, "grip": 0}]}
-        self.until = time.monotonic() + 60 * real_minutes
+        self.minutes, self.until = real_minutes, time.monotonic() + 60 * real_minutes
         self.lock, self.wake = threading.RLock(), threading.Condition()
         self.job = None            # (이름, 계획, 되풀이 끝나는 시각)
         self.now = self.speed = None  # 마지막으로 보낸 자세와 속도
@@ -56,6 +56,15 @@ class Live:
         end = time.monotonic() + timeout
         while self.playing and time.monotonic() < end:
             time.sleep(0.05)
+
+    def leave(self):
+        """프로그램이 곧 꺼질 때. 하던 제스처를 놓고, 초기 자세로 돌아가는 일은 대시보드에 맡긴다(우리가 없어도 끝까지 간다)."""
+        with self.lock:
+            if self.playing and not self.stopped:
+                self.stopped = True
+                self.job = None
+                self.robot._call("/api/pose/initial/go", {"speed": 30})
+                self.robot._call("/api/speed", {"speed": 30})
 
     def stop(self):
         self.stopped = True  # 보내는 쪽이 이것부터 본다
