@@ -12,7 +12,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from .dream_bridge import DreamBridge
@@ -284,10 +284,21 @@ def dream_stop():
     return dream.status()
 
 
+@app.get("/api/camera/latest")
+def camera_latest():
+    """마지막으로 받은 카메라 사진. 끊긴 뒤의 옛 사진은 주지 않는다."""
+    at, jpeg = getattr(app.state, "photo", (0, b""))
+    if time.time() - at > 3:
+        raise HTTPException(404, "카메라 사진이 없습니다. 카메라를 켜세요")
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/camera/{role}")
 async def camera(role: str, request: Request):
     """카메라 프레임 입력 (본문 = JPEG 바이트). role 예: overhead, wrist_r"""
-    dream.push_frame(role, await request.body())
+    jpeg = await request.body()
+    app.state.photo = (time.time(), jpeg)
+    dream.push_frame(role, jpeg)
     return {"ok": True}
 
 
