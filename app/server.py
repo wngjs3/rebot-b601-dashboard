@@ -145,32 +145,51 @@ def zero(index: int):
     return robot.state()
 
 
-INITIAL_PATH = ROOT / "config" / "initial_pose.json"
+POSES = ("initial", "rest")  # initial = 작업 시작 자세, rest = 전원 없을 때의 기본(주차) 자세
 
 
-@app.get("/api/initial")
-def initial_get():
-    """저장된 초기 자세 (조인트별 deg). 없으면 null."""
-    return {"pose": json.loads(INITIAL_PATH.read_text()) if INITIAL_PATH.exists() else None}
+def _pose_path(name: str) -> Path:
+    if name not in POSES:
+        raise HTTPException(404, f"자세 이름은 {POSES} 중 하나")
+    return ROOT / "config" / f"{name}_pose.json"
 
 
-@app.post("/api/initial/save")
-def initial_save():
-    """현재 실측 자세를 초기 자세로 저장."""
+def _load_pose(name: str) -> list[float]:
+    path = _pose_path(name)
+    if not path.exists():
+        raise RobotError(f"저장된 {name} 자세가 없습니다.")
+    return json.loads(path.read_text())
+
+
+@app.get("/api/pose")
+def pose_list():
+    return {n: json.loads(_pose_path(n).read_text()) if _pose_path(n).exists() else None for n in POSES}
+
+
+@app.post("/api/pose/{name}/save")
+def pose_save(name: str):
+    """현재 실측 자세를 저장."""
+    path = _pose_path(name)
     pose = [j["pos"] for j in robot.state()["joints"]]
     if any(p is None for p in pose):
         raise RobotError("조인트 값을 읽을 수 없습니다.")
     pose = [round(max(j.min, min(j.max, p)), 1) for j, p in zip(robot.joints, pose)]
-    INITIAL_PATH.write_text(json.dumps(pose))
+    path.write_text(json.dumps(pose))
     return {"pose": pose}
 
 
-@app.post("/api/initial/go")
-def initial_go():
-    """저장된 초기 자세로 이동 (속도 제한 적용)."""
-    if not INITIAL_PATH.exists():
-        raise RobotError("저장된 초기 자세가 없습니다.")
-    robot.move(dict(enumerate(json.loads(INITIAL_PATH.read_text()))))
+@app.post("/api/pose/{name}/go")
+def pose_go(name: str):
+    """저장된 자세로 이동 (속도 제한 적용)."""
+    robot.move(dict(enumerate(_load_pose(name))))
+    return robot.state()
+
+
+@app.post("/api/park")
+def park():
+    """기본(rest) 자세로 이동한 뒤 도착하면 토크 OFF."""
+    dream.running = False
+    robot.park(_load_pose("rest"))
     return robot.state()
 
 

@@ -80,7 +80,8 @@
     <h2>조인트 제어</h2>
     <div class="row">
       <button id="b-on">토크 ON</button>
-      <button id="b-off">토크 OFF</button>
+      <button id="b-park" class="primary">기본 자세로 복귀 후 토크 OFF</button>
+      <button id="b-off">토크 OFF (즉시)</button>
       <span style="flex:1"></span>
       <label class="dim">속도 제한 <input type="number" id="speed" min="1" step="1"> °/s</label>
     </div>
@@ -91,7 +92,8 @@
       <button id="b-copy">현재값 → 목표</button>
       <button id="b-home">목표를 0°로</button>
       <button id="b-init">초기 자세로 이동</button>
-      <button id="b-initsave">현재 자세를 초기값으로 저장</button>
+      <button id="b-initsave">현재 자세 → 초기 자세 저장</button>
+      <button id="b-restsave">현재 자세 → 기본(전원 OFF) 자세 저장</button>
     </div>
     <table>
       <thead><tr><th>조인트</th><th class="num">현재</th><th style="width:44%">목표</th><th class="num">목표값</th><th class="num">속도</th><th class="num">토크</th><th class="num">온도</th></tr></thead>
@@ -162,7 +164,7 @@ function render() {
   $('b-on').disabled = st !== 'ready'; $('b-off').disabled = !S.enabled;
   $('b-go').disabled = !S.enabled || live; $('b-hold').disabled = !S.enabled;
   $('b-live').disabled = !S.enabled && !live;
-  $('b-init').disabled = !S.enabled || live; $('b-initsave').disabled = !S.powered;
+  $('b-init').disabled = $('b-park').disabled = !S.enabled; $('b-initsave').disabled = $('b-restsave').disabled = !S.powered;
   $('b-disc').disabled = !S.connected; $('b-real').disabled = $('b-sim').disabled = S.connected;
   $('simpower').hidden = S.mode !== 'sim';
   if (!S.enabled && live) setLive(false);
@@ -185,8 +187,10 @@ $('b-go').onclick = () => api('/api/move', { targets: Object.fromEntries(goals.m
 $('b-hold').onclick = () => { api('/api/hold'); setLive(false); };
 $('b-copy').onclick = () => setGoals(S.joints.map(j => j.pos ?? 0));
 $('b-home').onclick = () => setGoals(S.joints.map(j => Math.max(j.min, Math.min(j.max, 0))));
-$('b-init').onclick = async () => { const s = await api('/api/initial/go'); setGoals(s.joints.map(j => j.target)); };
-$('b-initsave').onclick = async () => { const r = await api('/api/initial/save'); flash('초기 자세 저장: ' + r.pose.join(', ')); };
+$('b-init').onclick = async () => { setLive(false); const s = await api('/api/pose/initial/go'); setGoals(s.joints.map(j => j.target)); };
+$('b-initsave').onclick = async () => { const r = await api('/api/pose/initial/save'); flash('초기 자세 저장: ' + r.pose.join(', ')); };
+$('b-restsave').onclick = async () => { if (!confirm('지금 자세를 토크를 끄기 전에 돌아갈 기본 자세로 저장합니다. 팔이 받침 없이 안정적으로 놓인 자세가 맞습니까?')) return; const r = await api('/api/pose/rest/save'); flash('기본 자세 저장: ' + r.pose.join(', ')); };
+$('b-park').onclick = async () => { setLive(false); const s = await api('/api/park'); setGoals(s.joints.map(j => j.target)); };
 $('b-live').onclick = () => { if (!live) setGoals(S.joints.map(j => j.cmd)); setLive(!live); };
 $('speed').onchange = e => api('/api/speed', { speed: +e.target.value });
 $('d-start').onclick = async () => { await api('/api/dream/start', { prompt: $('d-prompt').value }); };

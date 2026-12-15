@@ -224,6 +224,7 @@ class RobotService:
         self._thread: threading.Thread | None = None
         self._run = False
         self._estop = threading.Event()
+        self._park = False  # 목표 도달 후 토크 OFF 예약
 
     # ---- public API (스레드 안전) ----
 
@@ -281,8 +282,15 @@ class RobotService:
         self._estop.set()
         self.message = "비상 정지: 토크 해제됨"
 
+    def park(self, pose: list[float]):
+        """기본 자세로 이동한 뒤, 도착하면 토크를 끈다. move/hold 가 들어오면 취소된다."""
+        self.move(dict(enumerate(pose)))
+        self._park = True
+        self.message = "기본 자세로 복귀 중 → 도착하면 토크 OFF"
+
     def hold(self):
         """현재 명령 위치에서 정지 (토크 유지)."""
+        self._park = False
         with self.lock:
             self.target = list(self.cmd)
 
@@ -298,6 +306,7 @@ class RobotService:
         """
         if not self.enabled:
             raise RobotError("토크가 꺼져 있습니다. 먼저 토크 ON 하세요.")
+        self._park = False
         new = {}
         for i, deg in targets.items():
             j = self.joints[int(i)]
@@ -365,6 +374,7 @@ class RobotService:
         self.message = "토크 ON"
 
     def _do_disable(self):
+        self._park = False
         self.enabled = False
         self.driver.disable()
         self.message = "토크 OFF"
@@ -455,4 +465,11 @@ class RobotService:
                 d = max(-step, min(step, self.target[i] - self.cmd[i]))
                 self.cmd[i] = max(j.min, min(j.max, self.cmd[i] + d))
             cmd = [math.radians(c) for c in self.cmd]
+            arrived = all(abs(t - c) < 0.05 for t, c in zip(self.target, self.cmd)) and all(
+                abs(t - p) < 3.0 for t, p in zip(self.target, deg)
+            )
         self.driver.send(cmd)
+        if self._park and arrived:
+            self._park = False
+            self._do_disable()
+            self.message = "기본 자세 도착 → 토크 OFF"

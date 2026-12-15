@@ -47,7 +47,8 @@ DYLD_FALLBACK_LIBRARY_PATH=$HOME/.local/lib uv run motorbridge-cli scan --vendor
 | `POST /api/enable` `{"confirm_safe":true}` | 토크 ON |
 | `POST /api/move` `{"targets":{"0":30,"6":100},"speed":20}` | 목표 이동 (index 0–5 = J1–J6, 6 = 그리퍼). 한계 밖이면 거부, `"clamp":true` 면 잘라서 적용 |
 | `POST /api/hold` · `/api/disable` · `/api/estop` | 정지 · 토크 OFF · 비상 정지 |
-| `POST /api/initial/save` · `/api/initial/go` | 현재 자세를 초기 자세로 저장(`config/initial_pose.json`) · 초기 자세로 이동 |
+| `POST /api/pose/{initial\|rest}/save` · `/go` | 현재 자세를 저장(`config/*_pose.json`) · 그 자세로 이동. `rest` = 전원 없을 때의 기본 자세 |
+| `POST /api/park` | 기본(rest) 자세로 이동한 뒤 도착하면 토크 OFF |
 | `POST /api/zero/{index}` | 현재 위치를 그 조인트의 영점(0°)으로 설정 (토크 OFF 에서만) |
 | `WS /ws` | 상태 20 Hz 수신, `{"type":"jog","joint":1,"deg":45}` 로 실시간 조그 |
 
