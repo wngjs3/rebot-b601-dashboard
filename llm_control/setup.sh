@@ -10,4 +10,4 @@ if [ ! -d "$M/rebotarm_ros2_RS/src/rebotarm_mujoco_rs/models" ]; then
   git -C "$M" sparse-checkout set rebotarm_ros2_RS/src/rebotarm_mujoco_rs
   git -C "$M" checkout f1b95a6
 fi
-echo "준비 끝. 다음: .venv/bin/mjpython sim/claude_drive.py serve"
+echo "준비 끝. 다음: .venv/bin/mjpython sim/arm_drive.py serve"
