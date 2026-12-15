@@ -72,9 +72,9 @@ function wake() {
     o.frequency.setValueAtTime(600, t); o.frequency.exponentialRampToValueAtTime(1500, t + .08); o.frequency.exponentialRampToValueAtTime(950, t + .22);
     v.gain.setValueAtTime(.5, t); v.gain.linearRampToValueAtTime(0, t + .24); o.connect(v); v.connect(gain); o.start(t); o.stop(t + .25);
   }
-  ac.resume(); hint.remove(); if (mood === 'sleep') feel('calm');
+  ac.resume().then(() => hint.remove()).catch(() => {}); if (mood === 'sleep') feel('calm');
 }
-addEventListener('pointerdown', wake);
+for (const n of ['touchend', 'pointerup', 'click']) addEventListener(n, wake);   // 아이폰은 손을 뗄 때 소리를 허락한다
 
 // 표정: 기분 하나 = 처음 모습(face) + 동작의 어느 때(0~1)에 바뀌는 모습(beats)
 let moods = {}, base = {}, beats = [], beat = 0, t0 = 0, span = 4, loop = false, track = null, arm = [0, 0, 0, 0];
