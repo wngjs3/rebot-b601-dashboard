@@ -6,8 +6,11 @@
     live.finish()            하던 제스처를 접고 초기 자세에 선다(보통 1초 안팎). 이제 다른 코드가 팔을 써도 된다
     live.stop()              무엇보다 먼저. 그 자리에 멈춘다. 다시 움직이려면 home() 을 불러야 한다
 """
+import os
 import threading
 import time
+
+REAL_SKIP = set(filter(None, os.environ.get("REBOT_SKIP", "").split(",")))  # 실물에서 뺄 제스처
 
 from rebot import REAL_PACE, REAL_SIZE, TICK, Robot, RobotError, move_body, ratio
 
@@ -122,6 +125,8 @@ class Live:
                 raise RobotError("정지한 상태입니다. 사람이 다시 하라고 하면 home 을 먼저 부르세요")
             s, home = self.robot.state(), self.robot.initial()
             self._allowed(s)
+            if s["mode"] != "sim" and name in REAL_SKIP:
+                raise RobotError(f"{name} 은 지금 실물에서 하지 않기로 했습니다(REBOT_SKIP)")
             g = s["joints"][6]
             if g["pos"] - g["target"] > HOLDING and not self.robot.moves[name].get("holding"):
                 raise RobotError("집게가 물건을 쥐고 있어 제스처를 하지 않습니다. 먼저 내려놓으세요")
