@@ -267,7 +267,7 @@ def handler(edith):
                 if all(v.get(k, "").isdigit() and len(v[k]) < 6 for k in ("n", "w", "h", "s")) and (len(edith.seen) < 8 or self.client_address[0] in edith.seen):
                     edith.seen[self.client_address[0]] = f"{v['w']}x{v['h']}, 초당 {v['n']}장, 소리 {'켜짐' if v['s'] == '1' else '꺼짐(화면을 눌러야 함)'}"
                 return self.out({})
-            if path.startswith("/audio/") and path[7:-4].isdigit() and path.endswith(".wav"):
+            if path.startswith("/audio/") and path[7:-4].isalnum() and path.endswith(".wav"):
                 f = edith.dir / path[7:]
                 return self.out(f.read_bytes(), "audio/wav") if f.exists() else self.out({"error": "없음"}, code=404)
             if self.here() and path == "/control":
