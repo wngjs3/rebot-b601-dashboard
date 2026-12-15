@@ -76,7 +76,7 @@ MOODS = {
 
 # 진행자가 아스트라를 기다리지 않고 스스로 쓰는 표정. 에이전트에게는 보이지 않는다
 INNER = {
-    "hear": S(hold=15, face=S(w=150, h=206, lip="o", mw=40, mo=.1, zoom=1.14, dy=6, tilt=-5, blush=.3)),
+    "hear": S(hold=15, face=S(eyes="puppy", w=160, h=200, lip="o", mw=40, mo=.1, zoom=1.1, dy=10, tilt=-4, blush=.5)),
     "got": S(hold=1, face=S(eyes="shock", w=160, h=206, lip="o", mw=60, mo=.5, zoom=1.16, dy=-10), beats=[[.38, S(smile=1, w=146, lip="cat", mw=90, blush=.6, bob=.5)]]),
     "muse1": S(hold=2.5, face=S(w=130, h=160, lid=.3, odd=.2, gx=.8, gy=-.8, tilt=5, lip="zig", mw=70, mc=-4, fx=["?"])),
     "muse2": S(hold=2.5, face=S(w=130, h=160, lid=.3, odd=-.2, gx=-.8, gy=-.8, tilt=-6, lip="cat", mw=70, tongue=.5, fx=["?"])),
