@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<title>이디스</title>
+<title>더미</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -15,8 +15,8 @@
 </style>
 </head>
 <body>
-<canvas id="c" role="img" aria-label="이디스의 얼굴"></canvas>
-<div id="start">화면을 한 번 눌러 이디스를 깨워 주세요</div>
+<canvas id="c" role="img" aria-label="더미의 얼굴"></canvas>
+<div id="start">화면을 한 번 눌러 더미를 깨워 주세요</div>
 <script>
 const cv = document.getElementById('c'), g = cv.getContext('2d', { alpha: false }), hint = document.getElementById('start');
 const W = 896, H = 414;                       // 아이폰 11 가로
@@ -40,11 +40,12 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v)), rnd = (a, b) => a + Math
 let blinkAt = 1.5, blink = 0, lookAt = 2, look = [0, 0], lookNow = [0, 0];
 function alive(t, dt) {
   if (t > blinkAt) { blink += dt / .17; if (blink >= 1) { blink = 0; blinkAt = t + (Math.random() < .2 ? .12 : rnd(2, 6)); } }
-  if (t > lookAt) { const k = mood === 'calm' ? 1 : .15; look = Math.random() < .4 ? [0, 0] : [rnd(-.5, .5) * k, rnd(-.25, .25) * k]; lookAt = t + rnd(.9, 3.5); }
+  if (t > lookAt) { const k = mood === 'calm' || mood === 'glow' ? 1 : .15; look = Math.random() < .4 ? [0, 0] : [rnd(-.5, .5) * k, rnd(-.25, .25) * k]; lookAt = t + rnd(.9, 3.5); }
   for (const i of [0, 1]) lookNow[i] += (look[i] - lookNow[i]) * Math.min(1, dt * 16);
 }
 
 // 말: 서버가 보낸 소리 크기대로 입을 연다
+let heard = 0, hearTo = 0;                   // 사람 목소리 크기. 듣는 동안 눈이 따라 커진다
 let talk = null, mouth = 0, ac, gain, voice = null, said = 0;
 function hush() { said++; talk = null; try { voice?.stop(); } catch (e) {} voice = null; }
 function mouthOpen(now, dt) {
@@ -139,7 +140,7 @@ function floaters(t, dt) {
 const part = document.createElement('canvas'), q = part.getContext('2d'); part.width = part.height = 640;   // 눈 하나를 따로 그려 깎은 뒤 얹는다
 function eye(side, t) {
   const gx = clamp(cur.gx + lookNow[0] + arm[0] - side * cur.cross, -1.5, 1.5), gy = clamp(cur.gy + lookNow[1] + arm[1], -1.2, 1.2);
-  const big = (1 + cur.odd * (side < 0 ? .6 : -1)) * (1 + gx * side * .1), shut = blink && eyes !== 'cross' ? Math.sin(Math.PI * blink) : 0, s = clamp(cur.smile, 0, 1);
+  const big = (1 + heard * .28) * (1 + cur.odd * (side < 0 ? .6 : -1)) * (1 + gx * side * .1), shut = blink && eyes !== 'cross' ? Math.sin(Math.PI * blink) : 0, s = clamp(cur.smile, 0, 1);
   const w = cur.w * big * pop * (1 + shut * .12), h = Math.max(8, Math.min(232, cur.h * big * clamp(2 - pop, .7, 1.25)) * (1 - shut * .96));
   const x = side * 150 + gx * 58, y = -32 + gy * 44 + s * h * .14, hs = Math.max(w, h) * 2.4;
   g.globalAlpha = clamp(.25 + h / 190, 0, 1) * (1 - s * .3 - clamp(cur.lid, 0, 1) * .3); g.drawImage(halo, x - hs / 2, y - s * h * .2 - hs / 2, hs, hs); g.globalAlpha = 1;
@@ -187,6 +188,7 @@ function lips(t) {
 let last = performance.now() / 1000, frames = 0;
 function draw(ms) {
   const t = ms / 1000, now = performance.now() / 1000, dt = clamp(t - last, .001, .05); last = t; frames++;
+  hearTo *= Math.exp(-dt * 5); heard += (hearTo - heard) * Math.min(1, dt * 18);
   play(now, dt); alive(t, dt); mouthOpen(now, dt);
   for (let n = 0; n < 2; n++) { for (const k in cur) { vel[k] += ((goal[k] - cur[k]) * 290 - vel[k] * 18) * dt / 2; cur[k] += vel[k] * dt / 2; } popV += ((1 - pop) * 420 - popV * 15) * dt / 2; pop += popV * dt / 2; }  // 통 튀듯 바뀐다
   pop = clamp(pop, .2, 1.5); for (const k of ['w', 'h', 'zoom']) cur[k] = Math.max(k === 'zoom' ? .4 : 5, cur[k]);
@@ -204,7 +206,7 @@ requestAnimationFrame(draw);
 const es = new EventSource('events'), on = (n, f) => es.addEventListener(n, e => f(JSON.parse(e.data)));
 on('moods', m => { moods = m; feel(hint.isConnected ? 'sleep' : 'calm'); });
 on('feel', m => { if (hint.isConnected) hint.style.opacity = .5; feel(m.mood); });
-on('move', follow); on('speak', speak); on('hush', hush);
+on('move', follow); on('speak', speak); on('hush', hush); on('level', m => { hearTo = m.v; });
 let page; on('page', v => { if (page && page !== v) location.reload(); page = v; });
 setInterval(() => { const n = frames - (window.__f || 0); window.__f = frames; if (!document.hidden) fetch(`fps?n=${Math.round(n / 5)}&w=${innerWidth}&h=${innerHeight}&s=${ac && ac.state === 'running' ? 1 : 0}`).catch(() => {}); }, 5000);   // 얼마나 부드러운지 조종판에 알린다
 es.onerror = () => feel('sleep');             // 연결이 끊기면 졸고, 다시 이어지면 깨어난다

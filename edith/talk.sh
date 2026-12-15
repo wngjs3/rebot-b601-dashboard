@@ -11,4 +11,5 @@ run() {
     -c 'mcp_servers.edith.command="python3"' -c "mcp_servers.edith.args=[\"$PWD/edith_mcp.py\"]" \
     -c "mcp_servers.edith.tools.edith.$A" -c "mcp_servers.edith.tools.edith_stop.$A" -c "mcp_servers.edith.tools.edith_status.$A"
 }
-if [ $# -eq 0 ]; then run; else printf '%s' "$*" | run exec --skip-git-repo-check --ephemeral -; fi
+phase() { curl -s -m 2 -X POST http://127.0.0.1:8090/phase -d "{\"phase\":\"$1\"}" >/dev/null; }
+if [ $# -eq 0 ]; then run; else phase think; printf '%s' "$*" | run exec --skip-git-repo-check --ephemeral -; phase idle; fi

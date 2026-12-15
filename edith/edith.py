@@ -15,6 +15,7 @@ import array
 import json
 import math
 import queue
+import random
 import signal
 import socket
 import subprocess
@@ -34,12 +35,15 @@ from rebot import Robot, RobotError  # noqa: E402
 
 STEP = 0.03          # 초. 입 모양을 바꾸는 간격
 RATE = 22050
+THINK_MAX, LISTEN_MAX = 40, 15  # 초. 답이 안 오면 이만큼만 기다리고 평소로 돌아간다
 ARM_AFTER = 0.12     # 초. 얼굴이 먼저, 팔은 조금 뒤에
 
 
 class Edith:
     def __init__(self, robot_url, real_minutes, voice, speaker):
         self.moods = json.loads((HERE / "moods.json").read_text(encoding="utf-8"))["moods"]
+        self.inner = json.loads((HERE / "moods.json").read_text(encoding="utf-8")).get("inner", {})  # 진행자만 쓰는 표정
+        self.stage, self.phase, self.since, self.next, self.last = threading.RLock(), "idle", 0.0, time.monotonic() + 5, ""
         self.live = Live(Robot(robot_url), real_minutes)
         self.voice, self.speaker, self.player = voice, speaker, None
         self.sound, self.until = threading.Lock(), 0.0  # 소리는 한 번에 하나, 표정을 언제까지 둘지
@@ -47,6 +51,7 @@ class Edith:
         self.dir, self.arm = Path(tempfile.mkdtemp(prefix="edith-")), "아직 안 움직임"
         self.said, self.voice_lock = {}, threading.Lock()
         threading.Thread(target=self._warm_up, daemon=True).start()
+        threading.Thread(target=self._alive, daemon=True).start()
         self.seen = {}  # 얼굴을 띄운 기기가 알려 온 값
 
     def send(self, event, data):
@@ -61,18 +66,16 @@ class Edith:
             raise ValueError(f"'{mood}' 기분은 없습니다. 있는 기분: {', '.join(self.moods)}")
         m = self.moods[mood]
         say = m.get("say", "") if say is None else say
-        with self.lock:
-            self.turn += 1
-            turn = self.turn
         name = m.get("move")
         if name:  # 팔이 꺼져 있어도 얼굴은 같은 박자로 움직인다
             sec, track = self._beat(name)
             hold = m.get("hold", sec)
         else:
             sec, track, hold = 0, None, m.get("hold", 0 if mood in ("calm", "sleep") else 4)
-        self._hush()
-        self.until = time.monotonic() + hold
-        self.send("feel", {"mood": mood})
+        with self.stage:
+            turn = self._enter("react" if hold else "sleep" if mood == "sleep" else "idle")
+            self.until = time.monotonic() + hold
+            self.send("feel", {"mood": mood})
         if name:
             self.send("move", {"mood": mood, "seconds": sec, "track": track, "loop": bool(m.get("loop"))})
         threading.Thread(target=self._talk, args=(turn, say.strip()[:300], hold, mood), daemon=True).start()
@@ -81,6 +84,86 @@ class Edith:
         else:
             threading.Thread(target=self._arm, args=(turn, name, mood, bool(m.get("loop")), track), daemon=True).start()
         return {"mood": mood, "say": say, "move": m.get("move")}
+
+    def _enter(self, phase):
+        """새 순간으로 넘어간다. 앞 순간의 말, 소리, 예약은 모두 무효가 된다."""
+        with self.stage:
+            self.turn += 1
+            self.phase, self.since, self.next = phase, time.monotonic(), time.monotonic() + random.uniform(4, 8)
+            self._hush()
+            return self.turn
+
+    def hear(self, phase, level=0.0, move=False):
+        """아스트라를 기다리지 않는 반응. 부르는 쪽이 순간만 알려 주면 얼굴과 소리가 이어진다."""
+        if phase == "level":
+            if self.phase == "listen":
+                self.send("level", {"v": max(0.0, min(1.0, float(level)))})
+            return self.phase
+        if phase not in ("listen", "think", "idle"):
+            raise ValueError("phase 는 listen, level, think, idle 중 하나입니다")
+        with self.stage:
+            if phase == "idle":  # 아스트라가 이미 반응하고 있으면 끊지 않는다
+                if self.phase in ("listen", "think"):
+                    self._enter("idle")
+                    self.send("feel", {"mood": "calm"})
+                return self.phase
+            turn = self._enter(phase)
+            self.next = self.since + 1.0
+            self._show(turn, "hear" if phase == "listen" else "got", "hear" if phase == "listen" else "got")
+        if phase == "listen" and move:
+            threading.Thread(target=self._arm, args=(turn, "curious", "hear", False, self._beat("curious")[1]), daemon=True).start()
+        elif phase == "listen" or self.live.playing == "think":  # 듣는 동작은 끊지 않고 마저 하게 둔다
+            threading.Thread(target=self._rest, daemon=True).start()
+        return self.phase
+
+    def _show(self, turn, mood, sound=""):
+        with self.stage:
+            if turn != self.turn:
+                return
+            self.send("feel", {"mood": mood})
+            if sound:
+                threading.Thread(target=self._talk, args=(turn, "", 0, sound), daemon=True).start()
+
+    def _tune(self, kind):
+        """같은 소리가 잇따르지 않게 번갈아 낸다."""
+        self.tunes = [t for t in getattr(self, "tunes", []) if t.startswith(kind)] or random.sample([f"{kind}{i}" for i in range(1, 5)], 4)
+        return self.tunes.pop()
+
+    def _pick(self, kind):
+        self.last = random.choice([k for k in self.inner if k.startswith(kind) and k != self.last])
+        return self.last
+
+    def _alive(self):
+        """할 일이 없거나 아스트라를 기다리는 동안에도 얼굴과 소리를 살려 둔다. 팔은 움직이지 않는다."""
+        back = 0.0
+        while True:
+            time.sleep(0.05)
+            now = time.monotonic()
+            with self.stage:
+                if now < self.next:
+                    if self.phase != "idle":
+                        back = 0.0
+                    elif back and now >= back:
+                        back = 0.0
+                        self._show(self.turn, "calm")
+                    continue
+                if self.phase == "think":
+                    if now - self.since > THINK_MAX:
+                        self._enter("idle")
+                        self.send("feel", {"mood": "calm"})
+                    else:
+                        self._show(self.turn, self._pick("muse"), self._tune("hum"))
+                        self.next = now + random.uniform(1.8, 2.8)
+                elif self.phase == "listen":
+                    self.next = now + 1
+                    if now - self.since > LISTEN_MAX:
+                        self._enter("idle")
+                        self.send("feel", {"mood": "calm"})
+                elif self.phase == "idle":
+                    self._show(self.turn, self._pick("peek"), self._tune("peep") if random.random() < 0.45 else "")
+                    back, self.next = now + 2.4, now + random.uniform(6, 12)
+                else:
+                    self.next = now + 1
 
     def _hush(self):
         """하던 말을 멈춘다."""
@@ -111,6 +194,12 @@ class Edith:
         if turn != self.turn:
             return
         try:
+            for _ in range(60):  # 앞 동작이 막 멎는 중이면 잠깐 기다린다
+                if self.live.playing or self.live.stopped or not self.live.robot.state()["moving"]:
+                    break
+                time.sleep(0.05)
+            if turn != self.turn:
+                return
             r = self.live.gesture(name)
             self.arm = name
             if not loop and turn == self.turn:
@@ -141,7 +230,10 @@ class Edith:
             while turn == self.turn and time.monotonic() < self.until:
                 time.sleep(0.05)
             if turn == self.turn:
-                self.send("feel", {"mood": "calm"})
+                with self.stage:
+                    if turn == self.turn:  # 여운을 남기고 평소 얼굴로
+                        self.phase, self.next = "idle", time.monotonic() + random.uniform(4, 8)
+                        self.send("feel", {"mood": "glow"})
                 if self.live.playing == "think":
                     self.live.finish()
 
@@ -197,17 +289,21 @@ class Edith:
 
     def off(self):
         """잘 자라고 인사하고, 팔을 접은 것을 확인한 뒤 토크를 끈다."""
-        with self.lock:
-            self.turn += 1
-            turn = self.turn
-        self._hush()
+        turn = self._enter("still")
         self.arm = self.live.off()  # 접지 못하면 여기서 이유와 함께 끝난다. 끄지 않았는데 잘 자라고 하지 않는다
+        self.phase = "sleep"
         self.send("feel", {"mood": "sleep"})
         threading.Thread(target=self._talk, args=(turn, "오늘도 즐거웠어. 잘 자!", 0, "sleep"), daemon=True).start()
         return self.arm
 
+    def wake_up(self):
+        if self.phase in ("still", "sleep"):
+            self._enter("idle")
+            self.send("feel", {"mood": "calm"})
+
     def stop(self):
         self.turn += 1  # 막 시작하려던 팔과 말을 먼저 무효로 만든다
+        self.phase = "still"  # 다시 하라고 할 때까지 소리도 몸짓도 없다
         try:
             self.live.stop()
             self.arm = "정지함"
@@ -273,7 +369,7 @@ def handler(edith):
             if self.here() and path == "/control":
                 return self.out(CONTROL.encode(), "text/html; charset=utf-8")
             if self.here() and path == "/status":
-                return self.out({"moods": {k: m["label"] for k, m in edith.moods.items()}, "faces": len(edith.faces), "seen": edith.seen, "about": situation(edith.live), "arm": edith.arm})
+                return self.out({"moods": {k: m["label"] for k, m in edith.moods.items()}, "faces": len(edith.faces), "seen": edith.seen, "about": situation(edith.live), "arm": edith.arm, "phase": edith.phase})
             self.out({"error": "없는 주소이거나 이 컴퓨터에서만 쓸 수 있습니다"}, code=404)
 
         def events(self):
@@ -284,7 +380,7 @@ def handler(edith):
             self.end_headers()
             self.close_connection = True
             q.put(f"event: page\ndata: {int((HERE / 'face.html').stat().st_mtime)}\n\n".encode())  # 얼굴 파일이 바뀌었으면 새로 뜬다
-            q.put(f"event: moods\ndata: {json.dumps(edith.moods, ensure_ascii=False)}\n\n".encode())
+            q.put(f"event: moods\ndata: {json.dumps({**edith.moods, **edith.inner}, ensure_ascii=False)}\n\n".encode())
             with edith.lock:
                 edith.faces.add(q)
             try:
@@ -313,12 +409,15 @@ def handler(edith):
                 b = json.loads(raw or b"{}")
                 if self.path == "/act":
                     return self.out(edith.act(b["mood"], b.get("say"), b.get("move", True)))
+                if self.path == "/phase":
+                    return self.out({"phase": edith.hear(b["phase"], b.get("level", 0), b.get("move", False))})
                 if self.path == "/stop":
                     return self.out({"ok": edith.stop()})
                 if self.path == "/off":
                     return self.out({"ok": edith.off()})
                 if self.path == "/home":
                     edith.live.home()
+                    edith.wake_up()
                     return self.out({"ok": "대기 자세입니다"})
                 self.out({"error": "없는 주소입니다"}, code=404)
             except (ValueError, KeyError, TypeError, AttributeError, RobotError) as e:
