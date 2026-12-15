@@ -94,6 +94,8 @@ approval_mode = "approve"
 | `listen.sh`, `listen.py` | 목소리로 부르기 |
 | `look.sh`, `look.swift` | 카메라에서 얼굴 방향 찾기 |
 | `real_demo.py` | 실물 데모를 켜고 온도를 지켜보다 접는다 |
+| `start_real.sh` | 실물 데모를 한 번에 켠다. 팔 주변을 비우고 비상 정지를 누를 사람이 선 뒤에만 |
+| `dance_loop.py`, `dance_speaker.sh` | 멈추라고 할 때까지 춤추기, 춤 노래를 맥 스피커로도 내기 |
 | `talk.sh` | 아스트라와 대화하기 |
 
 ## 확인한 것

@@ -206,7 +206,7 @@ class Robot:
         """
         joints, now, out = s["joints"], list(start or list(home) + [s["joints"][6]["target"]]), []
         for step in self.moves[name]["steps"]:
-            goal = [h + size * d for h, d in zip(home, step["q"])] + [now[6]]
+            goal = [h + size * d + b for h, d, b in zip(home, step["q"], step.get("base", [0] * 6))] + [now[6]]  # base 는 크기를 줄여도 그대로인 자세
             if grip and "grip" in step:
                 g = joints[6]
                 goal[6] = g["min"] + step["grip"] * (g["max"] - g["min"])
