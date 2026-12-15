@@ -37,6 +37,7 @@
 <body>
 <div id="stage">
   <canvas id="view"></canvas>
+  <div id="view3d" style="position:absolute; inset:0; display:none"></div>
   <div id="robot-info">—</div>
   <button id="sim">시뮬레이션 로봇 켜기</button>
   <div id="gesture"></div>
@@ -174,6 +175,68 @@ function open() {
 }
 fetch('/api/config').then(r => r.json()).then(c => { CFG = c; open(); });
 fetch('/api/chat/gestures').then(r => r.json()).then(g => GEST = g);
+</script>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }</script>
+<script type="module">
+// 실제 reBot B601-RS 모델(URDF + STL)로 그린다. 라이브러리를 못 받으면 위의 선 그림이 그대로 남는다.
+import * as THREE from 'three';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const box = document.getElementById('view3d');
+const nums = (s, d) => (s || d).trim().split(/\s+/).map(Number);
+const place = (obj, el) => {   // URDF origin: xyz + rpy(고정축 x→y→z)
+  const o = el && el.querySelector(':scope > origin');
+  const [x, y, z] = nums(o && o.getAttribute('xyz'), '0 0 0'), [r, p, w] = nums(o && o.getAttribute('rpy'), '0 0 0');
+  obj.position.set(x, y, z); obj.rotation.set(r, p, w, 'ZYX');
+};
+const xml = new DOMParser().parseFromString(await (await fetch('/static/rebot_rs/rebot_rs.urdf')).text(), 'text/xml');
+const LIME = 0xb4e61e, DARK = 0x2b2f36, SILVER = 0xc9ced6;
+const COLOR = { base_link: DARK, link1: SILVER, link2: LIME, link3: SILVER, link4: LIME, link5: DARK, link6: SILVER, gripper_end: DARK, gripper_left: LIME, gripper_right: LIME };
+const loader = new STLLoader(), links = {}, joints = {};
+for (const l of xml.querySelectorAll('robot > link')) {
+  const g = links[l.getAttribute('name')] = new THREE.Group();
+  for (const v of l.querySelectorAll(':scope > visual')) {
+    const file = v.querySelector('mesh').getAttribute('filename');
+    const holder = new THREE.Group(); place(holder, v); g.add(holder);
+    loader.load('/static/rebot_rs/' + file, geo => {
+      geo.computeVertexNormals();
+      holder.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: COLOR[l.getAttribute('name')] ?? SILVER, metalness: 0.25, roughness: 0.55 })));
+    });
+  }
+}
+for (const j of xml.querySelectorAll('robot > joint')) {
+  const origin = new THREE.Group(), mover = new THREE.Group(); place(origin, j); origin.add(mover);
+  links[j.querySelector('parent').getAttribute('link')].add(origin);
+  mover.add(links[j.querySelector('child').getAttribute('link')]);
+  joints[j.getAttribute('name')] = { mover, type: j.getAttribute('type'), axis: new THREE.Vector3(...nums(j.querySelector('axis') && j.querySelector('axis').getAttribute('xyz'), '0 0 1')) };
+}
+const scene = new THREE.Scene(), root = new THREE.Group();
+root.rotation.x = -Math.PI / 2;   // URDF 는 z 가 위, three 는 y 가 위
+root.add(links.base_link); scene.add(root);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x30363f, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2); sun.position.set(0.6, 1.2, 0.8); scene.add(sun);
+scene.add(new THREE.GridHelper(1.2, 12, 0x3a4450, 0x222a33));
+const cam = new THREE.PerspectiveCamera(40, 1, 0.01, 10); cam.position.set(1.0, 0.65, 1.0);
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(devicePixelRatio || 1); box.appendChild(renderer.domElement);
+const orbit = new OrbitControls(cam, renderer.domElement); orbit.target.set(0, 0.32, 0); orbit.enableDamping = true;
+box.style.display = ''; document.getElementById('view').style.display = 'none';
+
+function frame() {
+  const w = box.clientWidth, h = box.clientHeight;
+  if (renderer.domElement.width !== Math.floor(w * renderer.getPixelRatio()) || renderer.domElement.height !== Math.floor(h * renderer.getPixelRatio())) {
+    renderer.setSize(w, h, false); renderer.domElement.style.cssText = 'width:100%;height:100%;display:block'; cam.aspect = w / h; cam.updateProjectionMatrix();
+  }
+  if (S && S.joints.every(j => j.pos != null)) {
+    for (let i = 0; i < 6; i++) { const j = joints['joint' + (i + 1)]; j.mover.setRotationFromAxisAngle(j.axis, S.joints[i].pos * Math.PI / 180); }
+    const g = S.joints[6], open = Math.max(0, Math.min(1, (g.pos - g.min) / (g.max - g.min))) * 0.05;   // 집게 벌림(추정 환산)
+    for (const n of ['gripper_joint1', 'gripper_joint2']) joints[n].mover.position.copy(joints[n].axis).multiplyScalar(open);
+  }
+  orbit.update(); renderer.render(scene, cam); requestAnimationFrame(frame);
+}
+frame();
 </script>
 </body>
 </html>
