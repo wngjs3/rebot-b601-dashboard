@@ -58,7 +58,7 @@ aside{padding:24px;min-width:0;display:flex;flex-direction:column;justify-conten
 .switch button{flex:1;border-radius:8px;color:#607089;height:36px;font-size:14px}
 .switch button[aria-pressed=true]{color:var(--blue);background:white;box-shadow:0 1px 4px #2c436b22}
 #feed{background:radial-gradient(ellipse at 50% 52%,#203a62,#111f34 80%);aspect-ratio:1.65;overflow:hidden;border-radius:14px;position:relative;display:grid;place-items:center;color:white;isolation:isolate}
-#feed img,#feed video,#shot{width:100%;height:100%;object-fit:contain;position:absolute}
+#feed img,#feed video,#shot,#liveFrame{width:100%;height:100%;object-fit:contain;position:absolute}
 #feed video{transform:scaleX(-1);object-fit:cover}
 #feedState,#feedName,#frameNumber{font-size:12px;position:absolute;left:14px;z-index:1;text-shadow:0 1px 5px #0006}
 #feedState{top:12px;gap:6px;color:#d9e5f7;font-weight:500}
@@ -83,6 +83,8 @@ output.ok{color:var(--green)}
 .preview{background:#edf3ff;color:#2156d6;font-size:13px;padding:0 4px;gap:4px;white-space:nowrap}
 .preview:hover:not(:disabled){background:#e1ebff}
 .preview svg{width:16px}
+#cup{margin-top:7px}
+#question{background:#e3f8ed;color:#095c46;padding:10px 12px;border-radius:10px;margin-bottom:10px;font-weight:600}
 #notice{text-align:center;margin:10px 0 0;font-size:12px}
 dialog{color:var(--ink);border:none;border-radius:20px;box-shadow:0 24px 80px #1525443d;padding:27px;max-width:min(435px,92vw);word-break:keep-all}
 dialog::backdrop{background:#0d203c50;backdrop-filter:blur(4px)}
@@ -123,3 +125,10 @@ dialog strong{color:var(--ink)}
  #hint{min-height:0}#feed{aspect-ratio:1.95}#joints{grid-template-columns:repeat(3,1fr);row-gap:18px}.joint:nth-child(4){padding-left:0;border:0}
  .joint{padding:0 11px}#stage,aside,.telemetry{border-radius:15px}#stage.expanded{height:100dvh}
 }
+
+#cupStill{position:absolute;right:8px;top:8px;max-width:22%;max-height:48%;border:1px solid #65ecaf;border-radius:6px}
+#quota{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-top:12px;padding-top:10px;border-top:1px solid #dfe5ef;font-size:13px}
+#quota input,#quota button{font:inherit;border:1px solid #ccd6e5;border-radius:8px;padding:6px}
+#quota input{width:68px}
+#quota button{background:#204eb4;color:white;padding-inline:12px}
+#quota small{width:100%;color:var(--dim)}

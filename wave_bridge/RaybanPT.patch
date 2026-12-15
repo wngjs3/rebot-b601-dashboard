@@ -44,6 +44,49 @@ index efb2871..1a46475 100644
      private func observeDevices() {
          let current = wearables.devices
          print("[MWDAT] 현재 devices: \(current)")
+diff --git a/RaybanPT/RaybanPT/GlassHUDManager.swift b/RaybanPT/RaybanPT/GlassHUDManager.swift
+index 80d9417..61eb207 100644
+--- a/RaybanPT/RaybanPT/GlassHUDManager.swift
++++ b/RaybanPT/RaybanPT/GlassHUDManager.swift
+@@ -131,6 +131,12 @@ final class GlassHUDManager {
+                     switch state {
+                     case .started:
+                         self.isDisplayConnected = true
++#if DEBUG
++                        if WaveLink.environment?.automatic == true {
++                            await self.showRobot("Wave Studio", "컵을 가리켜 보세요")
++                            continue
++                        }
++#endif
+                         self.startCommandPolling()
+                         await self.pushHUD()
+                     case .stopping, .stopped:
+@@ -348,7 +354,25 @@ final class GlassHUDManager {
+         activePatient == nil ? .standby : .ready
+     }
+
++#if DEBUG
++    func showRobot(_ title: String, _ detail: String) async {
++        guard let display, isDisplayConnected else {
++            print("BOLD_STATUS hud-unavailable")
++            return
++        }
++        do {
++            try await display.send(buildInfoCard(title: title, body: detail))
++            print("BOLD_STATUS hud-sent")
++        } catch {
++            print("BOLD_STATUS hud-error")
++        }
++    }
++#endif
++
+     private func pushHUD() async {
++#if DEBUG
++        if WaveLink.environment?.automatic == true { return }
++#endif
+         if isSimulated {
+             demoHUDSummary = buildDemoSummary()
+         } else if let display, isDisplayConnected {
 diff --git a/RaybanPT/RaybanPT/RaybanPTApp.swift b/RaybanPT/RaybanPT/RaybanPTApp.swift
 index 99f3bcf..09ecd86 100644
 --- a/RaybanPT/RaybanPT/RaybanPTApp.swift
@@ -113,10 +156,10 @@ index 8490586..2d9e775 100644
      }
 diff --git a/RaybanPT/RaybanPT/WaveCamera.swift b/RaybanPT/RaybanPT/WaveCamera.swift
 new file mode 100644
-index 0000000..991c5fe
+index 0000000..533b85d
 --- /dev/null
 +++ b/RaybanPT/RaybanPT/WaveCamera.swift
-@@ -0,0 +1,373 @@
+@@ -0,0 +1,454 @@
 +#if DEBUG
 +import SwiftUI
 +import CryptoKit
@@ -139,9 +182,10 @@ index 0000000..991c5fe
 +                    automatic: env["BOLD_WAVE_MODE"] == "test" && env["BOLD_WAVE_AUTO"] == "1")
 +    }
 +
-+    func send(_ images: [String], hands: [HandPoints]) async throws -> String {
++    func send(_ images: [String], hands: [HandPoints], confirmation: String?, statusOnly: Bool = false) async throws -> String {
 +        let packet = Packet(id: UUID().uuidString, at: Date().timeIntervalSince1970,
-+                            frames: images, automatic: automatic, hands: hands)
++                            frames: images, automatic: automatic, hands: hands,
++                            confirmation: confirmation, statusOnly: statusOnly)
 +        var req = URLRequest(url: url, timeoutInterval: 22)
 +        req.httpMethod = "POST"
 +        req.httpBody = try AES.GCM.seal(JSONEncoder().encode(packet), using: key).combined
@@ -152,9 +196,29 @@ index 0000000..991c5fe
 +                                     authenticating: Data(packet.id.utf8))
 +        return String(decoding: reply, as: UTF8.self)
 +    }
++    private struct Preview: Encodable {
++        let at: Double
++        let image: Data
++        let points: HandPoints
++    }
++
++    func preview(_ image: Data, points: HandPoints) async throws {
++        let frame = Preview(at: Date().timeIntervalSince1970, image: image, points: points)
++        let endpoint = url.deletingLastPathComponent().appendingPathComponent("preview-frame")
++        var req = URLRequest(url: endpoint, timeoutInterval: 1)
++        req.httpMethod = "POST"
++        req.httpBody = try AES.GCM.seal(JSONEncoder().encode(frame), using: key,
++                                      authenticating: Data("preview-v1".utf8)).combined
++        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
++        let (_, response) = try await URLSession.shared.data(for: req)
++        guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw URLError(.badServerResponse) }
++    }
++
 +    private struct Packet: Encodable {
 +        let id: String; let at: Double; let frames: [String]; let automatic: Bool
 +        let hands: [HandPoints]
++        let confirmation: String?
++        let statusOnly: Bool
 +    }
 +}
 +
@@ -249,12 +313,17 @@ index 0000000..991c5fe
 +    @State private var hands: [HandPoints] = []
 +    @State private var overlay: HandPoints = []
 +    @State private var tracking = false
++    @State private var lastPreview = 0.0
++    @State private var uploading = 0
++    @State private var retryPreview = 0.0
 +    @State private var needsRelease = false
 +    @State private var absent = 0
 +    @State private var last = 0.0
 +    @State private var watching = false
 +    @State private var sending = false
 +    @State private var trial = UUID()
++    @State private var pending: String?
++    @State private var expiry: Task<Void, Never>?
 +    @State private var motion = WaveMotion()
 +    @State private var resumeAt = 0.0
 +    @State private var requested = false
@@ -274,7 +343,7 @@ index 0000000..991c5fe
 +
 +    var body: some View {
 +        VStack(spacing: 16) {
-+            Text("reBot · 손 흔들기 / 엄지척").font(.title2.bold())
++            Text("reBot · 컵 전달").font(.title2.bold())
 +            Text(link.real ? "실물 · 감지 시 로봇팔이 움직입니다" : "테스트 · 실물 동작 없음")
 +                .font(.subheadline.bold()).foregroundStyle(link.real ? Color.orange : Color.secondary)
 +            Text(DeviceSessionManager.shared.statusMessage).font(.caption)
@@ -291,6 +360,9 @@ index 0000000..991c5fe
 +            }
 +            Text(vm.errorMessage ?? (stopped ? "카메라 꺼짐" : vm.statusMessage)).font(.subheadline)
 +            Text(note).font(.headline).multilineTextAlignment(.center)
++            if pending != nil {
++                Text("컵을 가져다 드릴까요? · 엄지척으로 확인").font(.subheadline.bold())
++            }
 +            if !vm.hasActiveDevice {
 +                if awaitingCallback && sessionStage == "registering" {
 +                    Text("등록 응답이 오지 않았습니다. Meta AI에서 안경의 개발자 모드를 확인한 뒤 다시 요청하세요.")
@@ -318,7 +390,7 @@ index 0000000..991c5fe
 +                }
 +            }.buttonStyle(.bordered).disabled(!vm.hasActiveDevice && !vm.isStreaming)
 +            if link.automatic {
-+                Text("손이 보이거나 움직임이 이어지면 영상 9장을 Astra에 보냅니다. 최대 10회 과금될 수 있습니다. 주변 동의를 확인하세요.")
++                Text("영상과 손 관절을 Mac으로 실시간 전송합니다. 판정할 때만 9장을 Astra에 보냅니다. 웹에서 설정한 한도까지 과금될 수 있습니다. 주변 동의를 확인하세요.")
 +                    .font(.caption).foregroundStyle(.secondary)
 +            } else {
 +                Button(watching ? "감지 중단" : "인사 감지 시작") {
@@ -373,6 +445,8 @@ index 0000000..991c5fe
 +    }
 +
 +    private func disarm() {
++        expiry?.cancel()
++        pending = nil
 +        trial = UUID()
 +        vm.onWaveFrame = nil
 +        frames.removeAll()
@@ -395,14 +469,11 @@ index 0000000..991c5fe
 +        motion = WaveMotion()
 +        note = link.automatic ? "손 흔들기 또는 엄지척 2초" : "지금 손을 좌우로 흔드세요"
 +        vm.onWaveFrame = { image, t in
-+            guard trial == id, watching, !tracking, phase == .active, t-last >= 0.18,
++            guard trial == id, watching, !tracking, phase == .active,
 +                  ProcessInfo.processInfo.systemUptime-t < 0.4 else { return }
-+            if t-last > 0.45 {
-+                frames.removeAll()
-+                hands.removeAll()
-+                if resumeAt == 0 { motion = WaveMotion() }
-+            }
-+            last = t
++            let infer = t-last >= 0.18
++            guard infer || (link.automatic && t-lastPreview >= 0.035) else { return }
++            lastPreview = t
 +            let scale = min(1, 448/max(image.size.width, image.size.height))
 +            let size = CGSize(width: image.size.width*scale, height: image.size.height*scale)
 +            let format = UIGraphicsImageRendererFormat()
@@ -419,6 +490,23 @@ index 0000000..991c5fe
 +                guard trial == id, watching, phase == .active,
 +                      ProcessInfo.processInfo.systemUptime-t < 0.45 else { return }
 +                overlay = points
++                if link.automatic, uploading < 3, t >= retryPreview,
++                   let bytes = sample.jpegData(compressionQuality: 0.60) {
++                    uploading += 1
++                    Task {
++                        defer { uploading -= 1 }
++                        guard trial == id, phase == .active else { return }
++                        do { try await link.preview(bytes, points: points) }
++                        catch { retryPreview = ProcessInfo.processInfo.systemUptime + 1 }
++                    }
++                }
++                guard infer else { return }
++                if t-last > 0.45 {
++                    frames.removeAll()
++                    hands.removeAll()
++                    if resumeAt == 0 { motion = WaveMotion() }
++                }
++                last = t
 +                capture(sample, points: points, time: t, id: id)
 +            }
 +        }
@@ -447,7 +535,7 @@ index 0000000..991c5fe
 +        hands.append(points)
 +        if frames.count > 9 { frames.removeFirst(); hands.removeFirst() }
 +        let visible = hands.filter { !$0.isEmpty }.count
-+        let candidate = !link.automatic || motion.observe(thumbnail(sample)) || visible >= 7
++        let candidate = !link.automatic || visible >= 7 || (motion.observe(thumbnail(sample)) && visible >= 2)
 +        guard frames.count == 9, candidate else { return }
 +        let batch = frames
 +        let poses = hands
@@ -465,14 +553,50 @@ index 0000000..991c5fe
 +        Task {
 +            defer { sending = false }
 +            do {
-+                let reply = try await link.send(batch, hands: poses)
++                let reply = try await link.send(batch, hands: poses, confirmation: pending)
 +                guard trial == id else { return }
 +                guard link.automatic else { note = reply; return }
-+                if ["WAVE","THUMBS_UP","NONE"].contains(reply) {
++                if reply.hasPrefix("ASK:") {
++                    let token = String(reply.dropFirst(4))
++                    pending = token
++                    resumeAt = ProcessInfo.processInfo.systemUptime + 1
++                    needsRelease = true
++                    note = "손을 내린 다음 엄지척을 해 주세요"
++                    print("BOLD_STATUS auto-wait")
++                    expiry?.cancel()
++                    expiry = Task {
++                        try? await Task.sleep(for: .seconds(20))
++                        guard !Task.isCancelled, pending == token else { return }
++                        pending = nil
++                        note = "확인 시간이 지났습니다"
++                        await GlassHUDManager.shared.showRobot("요청 만료", "컵을 다시 가리켜 주세요")
++                    }
++                    await GlassHUDManager.shared.showRobot("컵을 가져다 드릴까요?", "손을 내렸다 엄지척 · 20초")
++                } else if reply == "HANDOFF" {
++                    expiry?.cancel()
++                    pending = nil
++                    note = "3D 로봇이 컵을 건네는 중"
++                    print("BOLD_STATUS auto-wait")
++                    await GlassHUDManager.shared.showRobot("컵을 건네고 있어요", "3D 로봇")
++                    var done = false
++                    for _ in 0..<20 {
++                        try await Task.sleep(for: .milliseconds(750))
++                        guard trial == id else { return }
++                        let status = try await link.send([], hands: [], confirmation: nil, statusOnly: true)
++                        if status != "MOVING" { done = status == "DONE"; break }
++                    }
++                    guard trial == id else { return }
++                    note = done ? "컵 전달 완료" : "복귀 미확인"
++                    resumeAt = ProcessInfo.processInfo.systemUptime + 1
++                    await GlassHUDManager.shared.showRobot(note, "3D 로봇")
++                } else if ["WAVE","THUMBS_UP","NONE","EXPIRED"].contains(reply) {
++                    if reply != "NONE" { pending = nil; expiry?.cancel() }
 +                    resumeAt = ProcessInfo.processInfo.systemUptime + (reply == "WAVE" ? 16 : reply == "THUMBS_UP" ? 8 : 4)
 +                    note = reply == "WAVE" ? "인사 중 · 손을 내려주세요" :
 +                        reply == "THUMBS_UP" ? "엄지척 인식 · 끄덕이는 중" : "미감지 · 손을 잠시 내려주세요"
 +                    print("BOLD_STATUS auto-wait")
++                    if reply == "EXPIRED" { note = "확인 만료 · 다시 가리켜 주세요" }
++                    if reply != "NONE" { await GlassHUDManager.shared.showRobot(note, "Wave Studio") }
 +                } else {
 +                    requested = false
 +                    disarm()

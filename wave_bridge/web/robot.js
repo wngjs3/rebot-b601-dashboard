@@ -86,6 +86,31 @@ export async function createArm(canvas) {
     }
   }
   if(joints.length!==6) throw Error('Invalid B601-RS model');
+  // Virtual pickup and delivery fixtures at the two simulated gripper stops.
+  const pickup=new T.Vector3(-.113,.260,.127), delivery=new T.Vector3(.109,.261,.127);
+  const cup=new T.Group();
+  scene.add(cup);
+  function part(parent,geometry,color,z){
+    const mesh=new T.Mesh(geometry,new T.MeshStandardMaterial({color,side:T.DoubleSide}));
+    mesh.position.z=z;
+    mesh.castShadow=mesh.receiveShadow=true;
+    parent.add(mesh);
+    return mesh;
+  }
+  const fixtures=[];
+  for(const p of [pickup,delivery]){
+    const stand=new T.Group();
+    stand.position.set(p.x,p.y,0);
+    scene.add(stand);
+    fixtures.push(stand);
+    part(stand,new T.CylinderGeometry(.056,.062,.08,48),0xc5d2e5,.04).rotation.x=Math.PI/2;
+    part(stand,new T.CylinderGeometry(.056,.056,.004,48),p===pickup?0x5879cc:0x129989,.082).rotation.x=Math.PI/2;
+  }
+  part(cup,new T.CylinderGeometry(.036,.026,.086,64,1,true),0xff8e30,0).rotation.x=Math.PI/2;
+  part(cup,new T.TorusGeometry(.036,.0025,10,64),0xfff1dc,.043);
+  part(cup,new T.CircleGeometry(.026,48),0xed7424,-.042);
+  cup.position.copy(pickup);
+  let carrying=false, delivered=false, active=false;
   const target=new T.Vector3(0,-.012,.237);
   let dirty=true, reach=0;
   function frame(){
@@ -132,6 +157,11 @@ export async function createArm(canvas) {
       dirty=true;
     }
     if(!dirty) return;
+    const tip=links.get('gripper_end').getWorldPosition(new T.Vector3());
+    tip.z-=.045;
+    if(active && !delivered && tip.distanceTo(pickup)<.017) carrying=true;
+    if(carrying && tip.distanceTo(delivery)<.017){delivered=true;carrying=false;}
+    cup.position.copy(delivered?delivery:carrying?tip:pickup);
     // Follow the measured elevation of the wrist. Keep the base at a stable screen height.
     const wrist=links.get('link5').getWorldPosition(new T.Vector3());
     const lift=T.MathUtils.clamp((wrist.z-.388)/.223,0,1);
@@ -146,5 +176,13 @@ export async function createArm(canvas) {
     dirty=false;
   }
   view();resize();render();
-  return {pose(q){if(!now.length){now=q.slice();dirty=true;} goal=q;}, view,zoom};
+  return {pose(q,state){
+    const moving=state.gesture==='handoff'&&state.phase==='moving';
+    if(!now.length && (state.deliveries>0 || (state.gesture==='handoff' && state.phase==='done'))) delivered=true;
+    if(moving&&!active){delivered=false;carrying=false;dirty=true;}
+    if(!moving&&active){carrying=false;delivered=state.phase==='done';dirty=true;}
+    active=moving;
+    if(!now.length){now=q.slice();dirty=true;}
+    goal=q;
+  }, view,zoom};
 }

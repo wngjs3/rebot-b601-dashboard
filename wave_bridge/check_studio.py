@@ -16,13 +16,15 @@ def run():
     receiver = bridge.HTTPServer(("127.0.0.1",0),bridge.Receiver)
     receiver.cipher = bridge.AESGCM(bridge.AESGCM.generate_key(bit_length=256))
     receiver.gate = PhoneInput(app)
-    app.receiver = receiver
     app.until = time.monotonic()+60
     app.offset = 2.04
     threading.Thread(target=receiver.serve_forever,daemon=True).start()
     try:
         with patch.object(bridge,"classify",side_effect=["NONE","NONE","WAVE","THUMBS_UP"]) as model:
-            app.submit("webcam",fixtures(False))
+            try:
+                app.submit("webcam",fixtures(False))
+            finally:
+                app.receiver = receiver
             assert model.call_args.kwargs["webcam"]
             assert app.snapshot()["phase"]=="none" and not app.fake.sent
             def automatic(wave):
@@ -64,6 +66,27 @@ def run():
             assert final["nods"]==1 and final["waves"]==1 and max(pitch)-min(pitch)>25
             assert model.call_count==4
             print("PASS nod, J4 excursion",max(pitch)-min(pitch),"degrees, returned home")
+        app.gate.cool = 0
+        with patch.object(bridge,"classify",side_effect=[("POINT_CUP",{"frame":5,"box":[200,220,500,800]}),"THUMBS_UP"]*3):
+            for case in ("expired", "wrong", "confirmed"):
+                token=submit(receiver,automatic(False))
+                assert token.startswith("ASK:") and app.snapshot()["phase"]=="asking"
+                if case=="expired":
+                    app.ask_until=time.monotonic()-1
+                batch=automatic(False)
+                batch["confirmation"]="invalid" if case=="wrong" else token[4:]
+                reply=submit(receiver,batch)
+                if case!="confirmed":
+                    assert reply=="EXPIRED" and app.snapshot()["count"]==2
+                    continue
+                assert reply=="HANDOFF" and not app.pending
+                assert submit(receiver,dict(batch,statusOnly=True))=="MOVING"
+                end=time.monotonic()+15
+                while time.monotonic()<end and app.snapshot()["phase"]=="moving":
+                    time.sleep(.1)
+                assert submit(receiver,dict(batch,statusOnly=True))=="DONE"
+                assert app.snapshot()["deliveries"]==1 and app.snapshot()["angles"]==HOME[:6]
+            print("PASS cup timeout, wrong token, confirmed handoff, return")
     finally:
         app.shutdown()
 

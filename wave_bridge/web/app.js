@@ -22,7 +22,7 @@ const phoneText={
   'registration-wait':'iPhone에서 Meta AI 개발자 모드와 등록 승인을 확인하세요.',
   'no-display-device':'안경을 착용하고 Meta AI의 기기 연결을 확인하세요.',
   'display-ready':'iPhone에서 ‘카메라 및 자동 감지 시작’을 한 번 누르세요.',
-  'auto-ready':'엄지척을 2초간 유지하거나 손을 좌우로 흔드세요.',
+  'auto-ready':'실제 컵을 검지로 2초간 가리켜 주세요.',
   'hand-held':'다음 동작 전에 손을 화면 밖으로 잠시 내리세요.',
   'auto-wait':'손을 잠시 내리세요. 자동으로 감지를 재개합니다.',
   'auto-stopped':'자동 감지가 중지되었습니다. iPhone 안내를 확인하세요.',
@@ -39,46 +39,59 @@ const phoneText={
 const live=()=>['frames-ready','armed','captured','hand-held','auto-ready','auto-wait'].includes(state.phone);
 function feed(){
   const meta=source==='meta', isLive=meta?live():!!stream;
-  const hasBurst=meta && !!frames.length;
-  $('illustration').hidden=!meta||hasBurst;
+  const hasBurst=meta && !!frames.length && !showingLive;
+  $('liveFrame').hidden=!meta||!showingLive;
+  $('cupStill').hidden=!meta||!showingLive||!frames[0]?.box;
+  $('illustration').hidden=!meta||hasBurst||showingLive;
   $('cameraPlaceholder').toggleAttribute('hidden',meta||!!stream);
   $('video').hidden=!stream;
   $('shot').hidden=!hasBurst;
-  $('frameNumber').hidden=!hasBurst;
+  $('frameNumber').hidden=!hasBurst&&!showingLive;
   $('feedState').classList.toggle('live',isLive||hasBurst);
-  $('feedState').lastElementChild.textContent=hasBurst?'최근 입력':isLive?'카메라 켜짐':meta&&state.phone!=='off'?'기기 상태 확인':'연결 대기';
+  $('feedState').lastElementChild.textContent=showingLive?'실시간':hasBurst?'최근 입력':isLive?'카메라 켜짐':meta&&state.phone!=='off'?'기기 상태 확인':'연결 대기';
   set('feedName',meta?'Meta Ray-Ban Display':'웹캠');
   $('disconnect').hidden=meta?state.phone==='off':!stream;
 }
 function reflect(){
   const meta=source==='meta', paired=meta&&state.phone!=='off';
   const busy=working||recording||['analyzing','receiving','moving'].includes(state.phase);
-  const nod=state.gesture==='nod', action=nod?'끄덕이는 중':'인사 중';
-  const movement={idle:'대기 중',moving:action,done:nod?'끄덕임 완료':'인사 완료',analyzing:'동작 인식 중',none:'대기 중',error:'오류',held:'대기 중'};
+  const cup=state.gesture==='handoff';
+  $('question').hidden=!state.ask;
+  set('question',state.ask?'컵을 가져다 드릴까요? · '+state.ask+'초 · 손을 내렸다 엄지척':'');
+  const nod=state.gesture==='nod', action=cup?'컵 전달 중':nod?'끄덕이는 중':'인사 중';
+  const movement={idle:'대기 중',moving:action,asking:state.ask?'엄지척 대기':'확인 만료',done:cup?'전달 완료':nod?'끄덕임 완료':'인사 완료',analyzing:'동작 인식 중',none:'대기 중',error:'오류',held:'대기 중'};
   $('network').className=online?'online':'';
   const network=online?'서버 연결됨':'서버 연결 끊김';
   if($('network').lastChild.textContent!==network)$('network').lastChild.textContent=network;
   set('motion',!online?'연결 대기':!sim?'모델 준비 중':movement[state.phase]||'대기 중');
-  set('count','인사 '+(state.waves||0)+' · 끄덕임 '+(state.nods||0));
+  set('count','인사 '+(state.waves||0)+' · 끄덕임 '+(state.nods||0)+' · 전달 '+(state.deliveries||0));
   const detected=['WAVE','THUMBS_UP'].includes(state.decision);
   const analyzing=state.phase==='analyzing';
   display('decision',!online?'—':!state.available?'키 미설정':recording?'촬영 중':analyzing?'분석 중':
-    state.source==='preview'?'사용 안 함':state.decision==='THUMBS_UP'?'엄지척':detected?'손 흔들기':state.decision==='NONE'?'미감지':'입력 대기',
+    state.source==='preview'?'사용 안 함':state.decision==='POINT_CUP'?'컵 지목':state.decision==='THUMBS_UP'?'엄지척':detected?'손 흔들기':state.decision==='NONE'?'미감지':'입력 대기',
     detected?'ok':analyzing||recording?'active':'');
   display('mcp',!online||!state.mcp?'연결 끊김':state.phase==='moving'?action:state.phase==='done'?'복귀 완료':'준비 완료',online&&state.mcp?'ok':'');
   $('preview').disabled=!online||!sim||busy||!state.mcp||paired;
   $('preview').title=paired?'안경 연결을 해제하면 미리보기를 사용할 수 있습니다.':'';
+  $('cup').disabled=$('preview').disabled;
   $('nod').disabled=$('preview').disabled;
   $('nod').title=$('preview').title;
-  const limited=state.calls>=10;
+  const limited=state.calls>=state.limit;
+  if(Number.isInteger(state.limit)){
+    set('usage','사용 '+state.calls+'회 · 남은 '+Math.max(0,state.limit-state.calls)+'회');
+    document.querySelectorAll('.limit').forEach(el=>el.textContent=state.limit);
+    if(!$('budget').matches(':focus')&&!$('budget').dataset.dirty) $('budget').value=state.limit;
+    $('budget').min=Math.max(1,state.calls);
+    $('quota').querySelector('button').disabled=!online||working;
+  }
   let hint=meta ? (paired ? (phoneText[state.phone]||'iPhone에서 Meta AI 연결을 확인하세요.') :
     '안경과 페어링한 iPhone을 Mac에 USB로 연결하세요.') :
     stream?'2초간 엄지척을 하거나 손바닥을 흔드세요. 감지 시 사진 9장을 Astra로 전송하며 비용이 발생할 수 있습니다.':'Mac의 카메라를 사용합니다. 감지 버튼을 누를 때만 사진을 전송합니다.';
   if(paired&&state.phone==='captured'&&!busy) hint='한 번 더 인사하려면 iPhone에서 감지를 누르세요.';
   if(recording) hint='지금 손을 흔드세요. 손바닥이 화면에 보이도록 해 주세요.';
   if(!state.available) hint='Mac에서 OPENAI_API_KEY를 설정하고 서버를 다시 시작하세요.';
-  if(limited) hint='판정 10회를 모두 사용했습니다. 서버를 다시 시작하세요.';
-  if(paired&&state.remaining>0&&live()&&!recording) hint+=' · '+Math.ceil(state.remaining/60)+'분 남음 · API '+state.calls+'/10';
+  if(limited) hint='판정 한도에 도달했습니다. 아래에서 한도를 늘려주세요.';
+  if(paired&&state.remaining>0&&live()&&!recording) hint+=' · '+Math.ceil(state.remaining/60)+'분 남음 · API '+state.calls+'/'+state.limit;
   if(!online) hint='Mac에서 Wave Studio 서버가 실행 중인지 확인하세요.';
   display('hint',warning||hint,warning||!online||!state.available?'error':'');
   const wait=state.cooldown>0;
@@ -93,12 +106,27 @@ function reflect(){
   $('webcam').disabled=recording||working||state.phone!=='off';
   $('webcam').title=state.phone!=='off'?'안경 연결을 먼저 해제하세요.':'';
   $('disconnect').disabled=working;
-  set('notice',state.phase==='moving'?(state.source==='preview'?'MCP 동작 미리보기 · 인식 횟수 제외':nod?'엄지척을 인식해 로봇이 끄덕입니다.':'손 흔들기를 인식해 MCP가 인사합니다.'):
+  set('notice',state.phase==='moving'?(state.source==='preview'?'MCP 동작 미리보기 · 인식 횟수 제외':cup?'확인한 가상 컵을 건네고 있습니다.':nod?'엄지척을 인식해 로봇이 끄덕입니다.':'손 흔들기를 인식해 MCP가 인사합니다.'):
     state.phase==='analyzing'?'Astra가 연속 사진 9장을 확인하고 있습니다.':
+    state.phase==='asking'&&!state.ask?'확인 만료 · 컵을 다시 가리켜 주세요.':
+    state.ask?(state.hud==='hud-sent'?'안경에 확인 질문 전송':'안경 표시 미확인 · iPhone에서 질문을 확인하세요.'):
     paired&&(!state.message||state.source==='preview')?'안경 연결 중에는 자동 감지를 사용합니다.':
     state.message||'카메라와 API 없이 동작을 확인합니다.');
   feed();
 }
+$('budget').oninput=()=>{$('budget').dataset.dirty='1';set('quotaNote','자동 감지 시 설정한 한도까지 과금될 수 있습니다.');};
+$('quota').onsubmit=event=>{
+  event.preventDefault();
+  const input=$('budget');
+  run(async()=>{
+    try{
+      const result=await post('limit',{limit:input.valueAsNumber});
+      state.limit=result.limit;
+      delete input.dataset.dirty;
+      set('quotaNote',result.limit+'회 적용 · 서버 재시작 시 100회로 초기화됩니다.');
+    }catch(error){set('quotaNote',error.message);}
+  });
+};
 async function post(path,body={}){
   const response=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const result=await response.json();
@@ -114,22 +142,30 @@ async function run(action){
 }
 function clearFrames(){
   frames=[];frameIndex=0;
-  $('shot').width=0;
+  $('shot').width=0; $('cupStill').width=0;
 }
 async function decodeBurst(batch){
   if(!Array.isArray(batch.frames))return [];
-  return Promise.all(batch.frames.map(async (jpeg,i)=>{
+  const decoded=await Promise.all(batch.frames.map(async (jpeg,i)=>{
     const image=new Image();
     image.src='data:image/jpeg;base64,'+jpeg;
     await image.decode();
-    return {image,points:batch.hands[i]||[]};
+    return {image,points:batch.hands[i]||[],index:i+1,box:batch.cup?.frame===i+1?batch.cup.box:null};
   }));
+  const selected=decoded.find(f=>f.box);
+  return selected?[selected]:decoded;
 }
-function drawHand({image,points}){
-  const canvas=$('shot'),ctx=canvas.getContext('2d');
+function drawHand({image,points,box},canvas=$('shot')){
+  const ctx=canvas.getContext('2d');
   canvas.width=image.naturalWidth;
   canvas.height=image.naturalHeight;
   ctx.drawImage(image,0,0);
+  if(box){
+    const [x,y,r,b]=box.map((v,i)=>v*(i%2?canvas.height:canvas.width)/1000);
+    ctx.strokeStyle='#00ff91';ctx.lineWidth=3;ctx.strokeRect(x,y,r-x,b-y);
+    ctx.fillStyle='#00ff91';ctx.fillRect(x,Math.max(0,y-23),32,22);
+    ctx.fillStyle='#102542';ctx.font='bold 16px sans-serif';ctx.fillText('컵',x+7,Math.max(0,y-23)+17);
+  }
   const joints=points.map(p=>p.length===2?[p[0]*canvas.width,p[1]*canvas.height]:null);
   ctx.lineCap='round';
   joints.forEach((point,i)=>{
@@ -145,6 +181,49 @@ function drawHand({image,points}){
     ctx.fillStyle=tint;ctx.fill();ctx.lineWidth=1.5;ctx.strokeStyle='#001832';ctx.stroke();
   });
 }
+let showingLive=false, seq=0, lastPaint=0, samples=[];
+function canStream(){
+  return online && source==='meta' && !document.hidden && live();
+}
+function expireLive(){
+  if(showingLive && (!canStream() || performance.now()-lastPaint>1100)){
+    showingLive=false;
+    samples=[];
+    $('liveFrame').width=0;
+    set('frameNumber','');
+    feed();
+  }
+}
+async function receiveLive(){
+  let delay=150;
+  try{
+    if(!canStream())return;
+    const response=await fetch('/live?after='+seq,{signal:AbortSignal.timeout(1600)});
+    if(!response.ok)return;
+    const packet=await response.json();
+    if(!packet.image)return;
+    const image=new Image();
+    image.src='data:image/jpeg;base64,'+packet.image;
+    await image.decode();
+    if(!canStream())return;
+    seq=packet.seq;
+    const canvas=$('liveFrame');
+    drawHand({image,points:packet.points},canvas);
+    canvas.dataset.seq=seq;
+    canvas.dataset.points=packet.points.filter(p=>p.length===2).length;
+    lastPaint=performance.now();
+    samples=samples.filter(t=>lastPaint-t<1000);
+    samples.push(lastPaint);
+    showingLive=true;
+    set('frameNumber',samples.length+' fps');
+    feed();
+    delay=0;
+  }catch{delay=300;}
+  finally{setTimeout(receiveLive,delay);}
+}
+document.addEventListener('visibilitychange',expireLive);
+setInterval(expireLive,150);
+receiveLive();
 async function update(){
   try {
     const response=await fetch('/state',{signal:AbortSignal.timeout(2200)});
@@ -152,12 +231,15 @@ async function update(){
     state=await response.json();
     online=true;
     if(state.phone!=='off'&&source!=='meta') choose('meta');
-    if(state.burst!==burstId){
+    expireLive();
+    if(!live()&&source==='meta'){clearFrames();burstId=0;}
+    else if(state.burst!==burstId){
       clearFrames();
       if(state.burst) frames=await decodeBurst(await (await fetch('/overlay')).json());
+      if(frames[0]?.box)drawHand(frames[0],$('cupStill'));
       burstId=state.burst;
     }
-    sim?.pose(state.angles);
+    sim?.pose(state.angles,state);
     cells.forEach(([label,bar],i)=>{
       const a=state.angles[i], [low,high]=limits[i];
       const text=a.toFixed(1)+'°';
@@ -171,9 +253,9 @@ async function update(){
   setTimeout(update,document.hidden?1000:state.phase==='moving'?45:250);
 }
 setInterval(()=>{
-  if(!frames.length||source!=='meta')return;
+  if(showingLive||!frames.length||source!=='meta')return;
   drawHand(frames[frameIndex]);
-  set('frameNumber',(frameIndex+1)+' / '+frames.length);
+  set('frameNumber',frames[frameIndex].index+' / 9');
   frameIndex=(frameIndex+1)%frames.length;
 },200);
 function stop(){
@@ -224,6 +306,7 @@ $('launchPhone').onclick=()=>{
 };
 $('disconnect').onclick=()=>run(async()=>{if(source==='meta')await post('disconnect');else stop();clearFrames();});
 $('preview').onclick=()=>run(()=>post('preview',{gesture:'wave'}));
+$('cup').onclick=()=>run(()=>post('preview',{gesture:'handoff'}));
 $('nod').onclick=()=>run(()=>post('preview',{gesture:'nod'}));
 $('helpButton').onclick=()=>$('guide').showModal();
 $('dismiss').onclick=()=>$('guide').close();
@@ -250,7 +333,7 @@ update();
 try{
   const {createArm}=await import('/robot.js');
   sim=await createArm($('arm'));
-  if(state.angles)sim.pose(state.angles);
+  if(state.angles)sim.pose(state.angles,state);
   $('loading').hidden=true;
 }catch(error){
   console.error(error);

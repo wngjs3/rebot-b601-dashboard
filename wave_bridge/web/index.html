@@ -64,33 +64,44 @@
       </g>
     </svg>
     <video id="video" autoplay muted playsinline hidden></video><canvas id="shot" hidden aria-label="안경 영상과 손 관절 오버레이"></canvas>
+    <canvas id="liveFrame" hidden aria-label="실시간 안경 영상과 손 관절"></canvas>
+    <canvas id="cupStill" hidden title="최근 컵 인식 장면" aria-label="최근 컵 인식 장면"></canvas>
     <span id="feedState"><i></i><span>연결 대기</span></span>
     <span id="feedName">Meta Ray-Ban Display</span><span id="frameNumber"></span>
   </div>
   <p id="hint" role="status">안경과 페어링한 iPhone을 Mac에 USB로 연결하세요.</p>
+  <p id="question" role="status" hidden></p>
   <button id="primary" class="primary"><svg><use href="#link"/></svg><span>안경 연결</span></button>
   <div class="strip analysis"><h2>인식 및 동작</h2><span id="count">인사 0 · 끄덕임 0</span></div>
-  <div class="row"><span class="rowicon"><svg><use href="#spark"/></svg></span><div>Astra 6.3<small>손 흔들기 · 엄지척</small></div><output id="decision">입력 대기</output></div>
+  <div class="row"><span class="rowicon"><svg><use href="#spark"/></svg></span><div>Astra 6.3<small>손 흔들기 · 엄지척 · 컵 선택</small></div><output id="decision">입력 대기</output></div>
   <div class="row"><span class="rowicon"><svg><use href="#cube"/></svg></span><div>reBot MCP<small>3D 동작</small></div><output id="mcp">연결 중</output></div>
   <div class="previews">
     <button id="preview" class="preview" disabled><svg><use href="#play"/></svg><span>인사 미리보기</span></button>
     <button id="nod" class="preview" disabled><svg><use href="#play"/></svg><span>끄덕임 미리보기</span></button>
   </div>
+  <button class="preview" id="cup" disabled>컵 전달 미리보기</button>
   <p id="notice" aria-live="polite">카메라와 API 없이 인사 동작을 확인합니다.</p>
+  <form id="quota">
+    <output id="usage" aria-live="polite">판정 횟수 확인 중</output>
+    <label>판정 한도 <input id="budget" type="number" min="1" max="9999" required></label>
+    <button type="submit" disabled>적용</button>
+    <small id="quotaNote" role="status">서버 재시작 시 100회로 초기화됩니다.</small>
+  </form>
 </aside>
 </main>
 <dialog id="pair">
   <h2>Meta 안경 연결</h2>
   <p>USB로 연결된 iPhone에서 Kinelo AR HUD를 다시 엽니다. 기존 녹화가 있다면 먼저 끝내세요.</p>
-  <p>같은 Wi-Fi에서 안경 카메라를 시작하면 자동 감지가 켜집니다. 손이 보이거나 움직임이 이어지면 사진 9장을 Astra에 전송하며 최대 10회 API 비용이 발생할 수 있습니다. 주변 촬영 동의를 확인하세요.</p>
+  <p>같은 Wi-Fi에서 안경 카메라를 시작하면 자동 감지가 켜집니다. 손이 보이거나 움직임이 이어지면 사진 9장을 Astra에 전송하며 최대 <span class="limit">100</span>회 API 비용이 발생할 수 있습니다. 주변 촬영 동의를 확인하세요.</p>
   <form method="dialog"><button value="cancel" class="plain">취소</button><button id="launchPhone" type="button" class="primary">iPhone 앱 열기</button></form>
 </dialog>
 <dialog id="guide">
   <div class="strip"><h2>손동작으로 로봇과 소통하기</h2><button class="plain" aria-label="닫기" id="dismiss"><svg><use href="#close"/></svg></button></div>
   <p><strong>Meta 안경</strong> · 오늘 설치한 Kinelo AR HUD 앱이 필요합니다. iPhone과 Mac을 같은 Wi-Fi에 두고 USB로 연결하세요. 안경 연결 버튼은 해당 iPhone 앱을 다시 엽니다.</p>
-  <p>iPhone에서 ‘카메라 및 자동 감지 시작’을 한 번 누르고 앱을 열어 두세요. 엄지만 위로 2초간 들면 로봇이 끄덕이고, 손을 펴고 좌우로 흔들면 인사합니다. 동작 후 손을 화면 밖으로 내리세요. 노란색은 엄지, 민트색은 나머지 관절입니다. 실시간 영상은 iPhone에, 전송한 9장은 이 화면에 표시됩니다. ‘미리보기 종료’로 감지를 끕니다.</p>
-  <p><strong>웹캠</strong> · 카메라를 켜고 ‘인사 감지 시작’을 누르면 같은 방식으로 손동작을 판정합니다.</p>
-  <p>감지 한 번에 사진 9장을 Astra에 보내며 API 비용이 발생할 수 있습니다. 촬영 동의를 확인하세요. 서버당 최대 10회, 인사 후 16초, 끄덕임 후 8초 동안 재요청을 제한합니다.</p>
+  <p>iPhone에서 ‘카메라 및 자동 감지 시작’을 한 번 누르고 앱을 열어 두세요. 엄지만 위로 2초간 들면 로봇이 끄덕이고, 손을 펴고 좌우로 흔들면 인사합니다. 동작 후 손을 화면 밖으로 내리세요. 노란색은 엄지, 민트색은 나머지 관절입니다. 실시간 영상과 손 관절을 Mac에도 전송합니다. 컵 인식 결과는 별도 작은 화면에 표시됩니다. ‘미리보기 종료’로 감지를 끕니다.</p>
+  <p><strong>컵 전달</strong> · 실제 컵을 2초간 가리키세요. 웹에는 선택한 장면의 컵 위치가 초록색으로 표시됩니다. 질문이 뜨면 손을 잠시 내렸다 20초 안에 엄지척하세요. 가상 컵이 파란색 컵 받침에서 전달 위치로 이동합니다.</p>
+  <p><strong>웹캠</strong> · 카메라를 켜고 ‘인사 감지 시작’을 누르면 손 흔들기와 엄지척을 판정합니다.</p>
+  <p>감지 한 번에 사진 9장을 Astra에 보내며 API 비용이 발생할 수 있습니다. 촬영 동의를 확인하세요. 서버당 최대 <span class="limit">100</span>회, 인사 후 16초, 끄덕임 후 8초 동안 재요청을 제한합니다.</p>
   <p>미리보기는 MCP로 3D 로봇만 움직이며 인식 횟수에서 제외합니다. 실물 모터에는 연결하지 않습니다.</p>
 </dialog>
 </body></html>

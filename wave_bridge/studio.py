@@ -1,5 +1,6 @@
 """Local-only viewer. The phone LAN port accepts encrypted /wave packets only."""
 import argparse
+import base64
 from collections import deque
 import json
 import mimetypes
@@ -60,11 +61,23 @@ def hand_overlay(batch):
     return hands
 
 
+class StreamingReceiver(bridge.Receiver):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
+
 class PhoneInput:
     def __init__(self, studio):
         self.studio = studio
 
     def decide(self, batch):
+        if self.studio.receiver is None or self.studio.receiver.gate is not self:
+            return "세션 종료"
+        if batch.get("statusOnly") is True:
+            state = self.studio.state
+            if state["gesture"] != "handoff":
+                return "ERROR"
+            return {"moving":"MOVING","done":"DONE"}.get(state["phase"], "ERROR")
         return self.studio.submit("meta", batch)
 
 
@@ -75,19 +88,60 @@ class Studio:
         self.fake = Fake()
         self.fake.sent = deque(maxlen=300)
         self.mcp = bridge.Team(f"http://127.0.0.1:{self.fake.server.server_port}")
-        self.gate = bridge.Gate(self.mcp)
+        self.gate = bridge.Gate(self.mcp, limit=100)
         self.phone = self.receiver = None
         self.until = self.offset = 0
         self.recent = None
+        self.live_changed = threading.Condition()
+        self.latest = None
+        self.sequence = 0
+        self.last_stamp = 0
         self.burst_id = 0
+        self.pending = None
+        self.ask_until = 0
+        self.hud = "off"
         self.state = dict(phase="idle", source="", decision="", message="", count=0,
-                          gesture="", waves=0, nods=0,
+                          gesture="", waves=0, nods=0, deliveries=0,
                           phone="off", available=bool(os.getenv("OPENAI_API_KEY")))
         self.running = True
         threading.Thread(target=self.monitor, daemon=True).start()
 
+    def clear_live(self):
+        with self.live_changed:
+            self.latest = None
+            self.live_changed.notify_all()
+
+    def publish(self, receiver, frame):
+        stamp = float(frame["at"])
+        if not -1 <= time.time() - (stamp-self.offset) <= 2:
+            return
+        image = frame["image"]
+        if not base64.b64decode(image, validate=True).startswith(b"\xff\xd8"):
+            raise ValueError("bad JPEG")
+        points = frame["points"]
+        if not hand_overlay({"hands":[points]+[[]]*8}):
+            raise ValueError("bad hand")
+        with self.live_changed:
+            if (self.receiver is not receiver or time.monotonic() >= self.until
+                    or stamp <= self.last_stamp or self.state["phone"] in ("paused","camera-off","closed","off")):
+                return
+            self.last_stamp = stamp
+            self.sequence += 1
+            self.latest = (time.monotonic(),dict(seq=self.sequence,image=image,points=points))
+            self.live_changed.notify_all()
+
+    def next_frame(self, after):
+        with self.live_changed:
+            self.live_changed.wait_for(lambda: self.sequence!=after or not self.receiver,.65)
+            if self.latest and self.sequence!=after and time.monotonic()-self.latest[0]<1:
+                return self.latest[1]
+            return {}
+
     def monitor(self):
         while self.running:
+            with self.live_changed:
+                if self.latest and time.monotonic()-self.latest[0]>=1:
+                    self.latest = None
             if self.recent and time.monotonic() >= self.recent[0]:
                 self.recent = None
             if self.receiver and time.monotonic() >= self.until:
@@ -100,7 +154,13 @@ class Studio:
                     if f"지금: {self.state['gesture']}." not in status:
                         home = all(abs(a-b)<.05 for a,b in zip(self.fake.target, HOME))
                         if "지금: 쉬는 중." in status and home:
-                            self.state.update(phase="done", message="동작을 마치고 시작 자세로 돌아왔습니다.")
+                            if self.state["gesture"] == "handoff":
+                                if self.state["source"] != "preview":
+                                    self.state["deliveries"] += 1
+                                self.gate.cool = time.monotonic()
+                                self.state.update(phase="done", message="가상 컵 전달 완료 · 시작 자세 복귀")
+                            else:
+                                self.state.update(phase="done", message="동작을 마치고 시작 자세로 돌아왔습니다.")
                         else:
                             self.state.update(phase="error", message="시작 자세 복귀를 확인하지 못했습니다.")
                 except Exception:
@@ -111,9 +171,10 @@ class Studio:
 
     def snapshot(self):
         now = time.monotonic()
-        return dict(self.state, angles=list(self.fake.target)[:6],
+        return dict(self.state, angles=list(self.fake.target)[:6], hud=self.hud, liveSeq=self.sequence,
+                    ask=max(0, int(self.ask_until-now+0.99)) if self.pending else 0,
                     mcp=self.mcp.p.poll() is None, burst=self.burst_id if self.recent else 0,
-                    remaining=max(0, int(self.until-now)), calls=self.gate.calls,
+                    remaining=max(0, int(self.until-now)), calls=self.gate.calls, limit=self.gate.limit,
                     cooldown=max(0, round(self.gate.cool-now, 1)))
 
     def submit(self, source, batch=None):
@@ -124,6 +185,8 @@ class Studio:
                 return "이미 동작 중입니다"
             if source == "preview" and self.receiver:
                 return "안경 연결 중에는 자동 감지 전용입니다."
+            if source == "webcam" and self.receiver:
+                return "안경 연결을 먼저 해제하세요."
             auto = source == "meta" and batch.get("automatic") is True
             self.state.update(source=source, decision="", gesture="", message="", phase="receiving")
             if source == "preview":
@@ -139,8 +202,8 @@ class Studio:
                     batch = dict(id=secrets.token_hex(12), at=time.time(), frames=batch)
                 self.gate.offset = self.offset if source == "meta" else 0
                 self.gate.deadline = self.until if source == "meta" else float("inf")
-                if self.gate.calls >= 10:
-                    raise InputError("10회 판정 한도에 도달했습니다. 서버를 다시 시작하세요.")
+                if self.gate.calls >= self.gate.limit:
+                    raise InputError("판정 한도에 도달했습니다. 웹에서 판정 한도를 늘려주세요.")
                 def observe(event):
                     if event == "analyzing":
                         self.state.update(phase="analyzing")
@@ -148,23 +211,53 @@ class Studio:
                         self.state.update(decision=event)
                         if source == "meta":
                             self.burst_id += 1
-                            self.recent = (time.monotonic()+18, batch["frames"], hand_overlay(batch))
-                message = self.gate.decide(batch, observe, webcam=source=="webcam")
+                            self.recent = (time.monotonic()+18, batch["frames"], hand_overlay(batch), self.gate.cup)
+                response = None
+                def route(result):
+                    nonlocal response
+                    token = batch.get("confirmation")
+                    if result == "POINT_CUP" and auto and self.gate.calls < self.gate.limit:
+                        self.pending = secrets.token_hex(16)
+                        self.ask_until = time.monotonic()+20
+                        self.hud = "sending"
+                        response = "ASK:"+self.pending
+                        return None
+                    if result == "THUMBS_UP" and auto and (token or self.pending):
+                        valid = token == self.pending and time.monotonic() < self.ask_until
+                        self.pending = None
+                        if valid:
+                            self.state["gesture"] = "handoff"
+                            return "handoff"
+                        response = "EXPIRED"
+                        return None
+                    if result == "WAVE":
+                        self.pending = None
+                    return bridge.GESTURES.get(result)
+                message = self.gate.decide(batch, observe, webcam=source=="webcam", route=route)
+                if response:
+                    if response == "EXPIRED":
+                        self.state.update(phase="held", message="확인 만료 · 다시 가리켜 주세요")
+                    else:
+                        self.state.update(phase="asking", message="컵을 가져다 드릴까요?")
+                    return response
                 if auto and self.state["decision"] == "NONE":
                     self.gate.cool = time.monotonic() + 4
                 if not message.startswith("테스트 로봇"):
                     self.state.update(phase="none" if self.state["decision"]=="NONE" else "held",
                                       message=message)
                     if auto and self.state["decision"] == "NONE":
-                        return "NONE" if self.gate.calls < 10 else "판정 한도 도달 · 자동 감지 종료"
+                        return "NONE" if self.gate.calls < self.gate.limit else "판정 한도 도달 · 자동 감지 종료"
                     return message
-                name = bridge.GESTURES[self.state["decision"]]
+                name = self.state["gesture"] or bridge.GESTURES[self.state["decision"]]
                 self.state["count"] += 1
-                self.state["nods" if name == "nod" else "waves"] += 1
+                if name != "handoff":
+                    self.state["nods" if name == "nod" else "waves"] += 1
             self.state.update(phase="moving", gesture=name,
-                              message="끄덕이는 중" if name=="nod" else "인사 중")
+                              message={"handoff":"가상 컵 전달 중","nod":"끄덕이는 중","wave":"인사 중"}[name])
             if auto:
-                return self.state["decision"] if self.gate.calls < 10 else "동작 시작 · 판정 한도 도달"
+                if name == "handoff":
+                    return "HANDOFF"
+                return self.state["decision"] if self.gate.calls < self.gate.limit else "동작 시작 · 판정 한도 도달"
             return message
         except Exception as exc:
             print("Request failed:", type(exc).__name__, flush=True)
@@ -179,8 +272,8 @@ class Studio:
             return "Mac에서 OPENAI_API_KEY를 설정하세요."
         if self.receiver:
             return "이미 연결을 요청했습니다."
-        if self.gate.calls >= 10:
-            return "판정 한도에 도달했습니다. 서버를 다시 시작하세요."
+        if self.gate.calls >= self.gate.limit:
+            return "판정 한도에 도달했습니다. 웹에서 판정 한도를 늘려주세요."
         ids = [self.args.iphone] if self.args.iphone else command("idevice_id","-l").splitlines()
         if len(ids) != 1:
             return "잠금 해제한 iPhone 한 대를 USB로 연결하세요. 자동 검색에는 idevice_id가 필요합니다."
@@ -189,12 +282,14 @@ class Studio:
             return "Mac의 Wi-Fi 주소를 확인하세요. --host로 직접 지정할 수 있습니다."
         try:
             self.offset = bridge.phone_offset(ids[0])
-            receiver = HTTPServer((host,18768), bridge.Receiver)
+            receiver = ThreadingHTTPServer((host,18768), StreamingReceiver)
         except OSError:
             return "Mac의 주소와 18768 포트를 확인하세요. 기존 수신기가 실행 중일 수 있습니다."
         key = bridge.AESGCM.generate_key(bit_length=256)
         receiver.cipher = bridge.AESGCM(key)
         receiver.gate = PhoneInput(self)
+        self.last_stamp = 0
+        receiver.preview = lambda frame: self.publish(receiver,frame)
         self.receiver = receiver
         self.until = time.monotonic()+900
         self.state.update(phone="opening")
@@ -202,6 +297,12 @@ class Studio:
 
         def status(event):
             if self.receiver is receiver and self.state["phone"] != "launch-error":
+                if event.startswith("hud-"):
+                    self.hud = event
+                    return
+                if event in ("camera-off","paused","closed"):
+                    self.pending = None
+                    self.clear_live()
                 self.state.update(phone=event)
         try:
             self.phone = bridge.launch_phone(ids[0], host, key, True, status, automatic=True)
@@ -211,7 +312,10 @@ class Studio:
         return ""
 
     def stop_phone(self):
+        self.pending = None
+        self.hud = "off"
         receiver, self.receiver = self.receiver, None
+        self.clear_live()
         self.state.update(phone="off")
         self.until = 0
         self.recent = None
@@ -232,6 +336,13 @@ class Studio:
 
 
 class Viewer(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
+    def setup(self):
+        self.request.settimeout(8)
+        super().setup()
+
     def log_message(self, *args):
         pass
 
@@ -257,12 +368,18 @@ class Viewer(BaseHTTPRequestHandler):
         app = self.server.studio
         if self.path == "/state":
             return self.reply(app.snapshot())
+        if self.path.startswith("/live?after="):
+            try:
+                after=int(self.path.split("=",1)[1])
+            except ValueError:
+                return self.send_error(400)
+            return self.reply(app.next_frame(after))
         if self.path in ("/burst","/overlay"):
             burst = app.recent
             if not burst or burst[0] <= time.monotonic():
                 return self.reply([])
             if self.path == "/overlay":
-                return self.reply(dict(frames=burst[1], hands=burst[2]))
+                return self.reply(dict(frames=burst[1], hands=burst[2], cup=burst[3]))
             return self.reply(burst[1])
         path = FILES.get(self.path)
         if not path or not path.is_file():
@@ -282,10 +399,18 @@ class Viewer(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(n))
         except (ValueError, TypeError, OSError):
             return self.send_error(400)
-        if self.path in ("/connect","/disconnect"):
+        if self.path in ("/connect","/disconnect","/limit"):
             if not app.lock.acquire(False):
                 return self.reply(dict(error="이전 요청 처리 중"), status=409)
             try:
+                if self.path == "/limit":
+                    limit = data.get("limit") if isinstance(data, dict) else None
+                    if type(limit) is not int or not max(1, app.gate.calls) <= limit <= 9999:
+                        return self.reply(dict(error="사용 횟수 이상의 1~9999 정수를 입력하세요."), status=400)
+                    app.gate.limit = limit
+                    if limit > app.gate.calls and "판정 한도" in app.state["message"]:
+                        app.state.update(phase="idle", message="")
+                    return self.reply(dict(limit=limit))
                 error = app.connect() if self.path=="/connect" else app.stop_phone()
             finally:
                 app.lock.release()
