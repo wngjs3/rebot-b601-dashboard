@@ -1,6 +1,6 @@
 # LLM 에이전트로 reBot 조종하기 (시뮬레이션)
 
-Codex나 Claude가 탑뷰 사진을 보고 `look`, `move`, `grip` 같은 명령을 한 줄씩 골라 reBot B601-RS를 움직인다.
+AI 에이전트가 탑뷰 사진을 보고 `look`, `move`, `grip` 같은 명령을 한 줄씩 골라 reBot B601-RS를 움직인다.
 제어 코드를 새로 쓰지 않고 도구를 호출하는 방식(tool calling)이다.
 
 **시뮬레이션만 움직인다. 실물 팔에는 연결되어 있지 않다.**
@@ -12,19 +12,19 @@ macOS와 [uv](https://docs.astral.sh/uv/)가 필요하다. 다른 OS에서는 �
 ```bash
 cd llm_control
 ./setup.sh
-.venv/bin/mjpython sim/claude_drive.py serve      # 창을 띄워 둔다
+.venv/bin/mjpython sim/arm_drive.py serve      # 창을 띄워 둔다
 ```
 
 다른 터미널에서 명령을 보낸다.
 
 ```bash
-.venv/bin/python sim/claude_drive.py brief        # 명령 설명과 지난 시도에서 배운 점
-.venv/bin/python sim/claude_drive.py look         # out/drive/view.png 를 연다
-.venv/bin/python sim/claude_drive.py calib 209 414 209 65 494 414 494 65
-.venv/bin/python sim/claude_drive.py grip 60 --note "블록보다 넓게 벌린다"
+.venv/bin/python sim/arm_drive.py brief        # 명령 설명과 지난 시도에서 배운 점
+.venv/bin/python sim/arm_drive.py look         # out/drive/view.png 를 연다
+.venv/bin/python sim/arm_drive.py calib 209 414 209 65 494 414 494 65
+.venv/bin/python sim/arm_drive.py grip 60 --note "블록보다 넓게 벌린다"
 ```
 
-에이전트에게는 이렇게 시킨다: "`sim/claude_drive.py brief`를 읽고, 사진을 보며 블록 세 개를 같은 색 칸으로 옮겨. 정답이 나오는 `stop`은 마지막에만 써."
+에이전트에게는 이렇게 시킨다: "`sim/arm_drive.py brief`를 읽고, 사진을 보며 블록 세 개를 같은 색 칸으로 옮겨. 정답이 나오는 `stop`은 마지막에만 써."
 
 ## 제스처와 이디스를 시뮬레이션에서 해 보기
 
@@ -41,7 +41,7 @@ python3 ../rebot_moves/rebot.py nod --url http://127.0.0.1:8001   # 제스처 �
 
 | 파일 | 하는 일 |
 |---|---|
-| `sim/claude_drive.py` | 시뮬레이션 창과 조종 명령 |
+| `sim/arm_drive.py` | 시뮬레이션 창과 조종 명령 |
 | `sim/pick_trial.py` | 블록과 스티커가 있는 장면, 코드만으로 집는 시험 |
 | `sim/check_drive.py` | 무게 보정과 막힘 감지 점검(창 없음) |
 | `sim/check_moves.py` | 제스처가 탁자나 자기 몸에 닿는지 검사(창 없음) |
