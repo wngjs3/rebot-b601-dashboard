@@ -71,6 +71,7 @@ class Cup:
 
     def pick(self, far=430, az=2, hold=2, tell=lambda text: None):
         """대기 자세에서 시작해 컵을 집어 들었다가 내려놓고 물러난다."""
+        self.send(READY, RATE)  # 대기 자세가 바뀌어도 값을 맞춘 자세에서 시작한다
         for text, act in (("벌리고 내려가기", lambda: (self.grip(OPEN), self.go(az, far - 120, 160), self.go(az, far - 120, 118))),
                           ("감싸기", lambda: self.go(az, far, 118)), ("집기", lambda: self.grip(CLOSE)), ("들기", lambda: self.go(az, far, 200)),
                           ("들고 있기", lambda: self.rest(hold)), ("내려놓기", lambda: self.go(az, far, 118)), ("놓기", lambda: self.grip(OPEN)),

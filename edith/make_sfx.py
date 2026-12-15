@@ -23,6 +23,8 @@ SAY = {
     "yay":      [(.07, 700, 1300), (.07, 900, 1600), (.07, 1100, 1900), (.07, 1300, 2200), (.05, 0, 0), (.32, 1500, 2300, 70)],
     "dance":    [(.09, 600, 1200), (.06, 0, 0), (.09, 1200, 700), (.06, 0, 0), (.07, 900, 1500), (.07, 1500, 900), (.06, 0, 0), (.09, 600, 1200), (.06, 0, 0), (.18, 1200, 1800, 50)],
     "giggle":   [(.06, 1300, 1700), (.04, 0, 0), (.06, 1250, 1650), (.04, 0, 0), (.06, 1200, 1600), (.04, 0, 0), (.06, 1250, 1700), (.04, 0, 0), (.06, 1300, 1800), (.04, 0, 0), (.20, 1800, 1100, 60)],
+    "laugh":    [(.16, 500, 900, 40), (.08, 0, 0), (.08, 1500, 2175), (.05, 0, 0), (.08, 1420, 2059), (.05, 0, 0), (.08, 1340, 1943), (.05, 0, 0), (.08, 1260, 1827), (.05, 0, 0), (.08, 1180, 1711), (.05, 0, 0), (.08, 1100, 1595), (.05, 0, 0), (.12, 0, 0), (.22, 700, 1700), (.05, 0, 0), (.08, 1600, 2320), (.05, 0, 0), (.08, 1500, 2175), (.05, 0, 0), (.08, 1400, 2030), (.05, 0, 0), (.08, 1300, 1885), (.05, 0, 0), (.08, 1200, 1740), (.05, 0, 0), (.34, 1500, 700, 80)],
+    "pout":     [(.30, 900, 520, 30), (.12, 0, 0), (.26, 620, 380, 35), (.16, 0, 0), (.10, 1500, 1100), (.24, 800, 460, 80)],
     "tease":    [(.18, 600, 1000), (.06, 0, 0), (.18, 600, 1000), (.10, 0, 0), (.10, 1700, 1100), (.26, 700, 420, 70)],
     "sad":      [(.30, 900, 560, 25), (.10, 0, 0), (.44, 620, 300, 35)],
     "done":     [(.08, 800, 1100), (.04, 0, 0), (.08, 1000, 1400), (.04, 0, 0), (.22, 1300, 1900, 25)],
@@ -66,6 +68,36 @@ def sing(notes, loud=1.0):
     return array.array("h", (int(30000 * loud * v * min(1, i / edge, (len(out) - i) / edge)) for i, v in enumerate(out)))
 
 
+
+def song(sec=38, beat=0.5):
+    """춤추는 내내 나는 노래. 둠칫 박자 위에 "뜌듀" 네 마디를 바꿔 가며 되풀이한다."""
+    N = {"C": 784, "D": 880, "E": 988, "G": 1175, "A": 1319, "H": 1568}
+    bars = ["C.EG E.D.", "D.EG A.G.", "G.GA H.A.", "E.DE C.C."]  # 한 글자가 8분음표, 점은 쉼
+    out = array.array("h", bytes(2 * int(sec * RATE)))
+    step = beat / 2
+    for k in range(int(sec / step) - 2):
+        at = int(k * step * RATE)
+        c = bars[k // 8 % 4].replace(" ", "")[k % 8]
+        if c in N and k >= 4:
+            up = N[c] * (1.5 if k // 32 % 2 and k % 8 == 4 else 1)
+            for j, v in enumerate(sing([(0.16, up * 0.62, up, 20)])):
+                out[at + j] = max(-32000, min(32000, out[at + j] + int(v * 0.8)))
+        if k % 2 == 0:  # 둠
+            for j in range(int(0.14 * RATE)):
+                t = j / RATE
+                out[at + j] = max(-32000, min(32000, out[at + j] + int(9000 * math.exp(-t * 22) * math.sin(2 * math.pi * (230 * t - 420 * t * t)))))
+        else:  # 칫
+            for j, v in enumerate(sing([(0.03, 2600, 3400)])):
+                out[at + j] = max(-32000, min(32000, out[at + j] + int(v * 0.25)))
+    return array.array("h", (int(32000 * math.tanh(v / 32768 * 4)) for v in out))  # 시끄러운 곳에서도 들리게 크게
+
+
+def save_song():
+    with wave.open(str(Path(__file__).resolve().parent / "sfx/dance.wav"), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
+        w.writeframes(song().tobytes())
+
+
 if __name__ == "__main__":
     folder = Path(__file__).resolve().parent / "sfx"
     folder.mkdir(exist_ok=True)
@@ -74,3 +106,4 @@ if __name__ == "__main__":
             w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
             w.writeframes(sing(notes, QUIET.get(name[:3], 1.0)).tobytes())
     print(f"기계 소리 {len(SAY)}개를 sfx/ 에 적었습니다")
+    save_song()
