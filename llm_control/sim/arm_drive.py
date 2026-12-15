@@ -1,7 +1,7 @@
-"""사진을 본 Claude(또는 Codex, 사람)가 한 걸음씩 명령해 시뮬레이션 reBot 을 움직인다. 크레딧 없음.
+"""사진을 본 AI 에이전트(또는 사람)가 한 걸음씩 명령해 시뮬레이션 reBot 을 움직인다. 크레딧 없음.
 
-창 띄우기: .venv/bin/mjpython sim/claude_drive.py serve
-명령:      .venv/bin/python sim/claude_drive.py <명령> [값...]
+창 띄우기: .venv/bin/mjpython sim/arm_drive.py serve
+명령:      .venv/bin/python sim/arm_drive.py <명령> [값...]
   brief                      지시문: 이 설명과 지난 시도에서 배운 점. 처음에 한 번 읽는다
   home                       초기 자세로 간다(실물 세팅 저장소의 initial_pose)
   gesture 이름                제스처를 한다(rebot_moves 를 시뮬레이션 주소로 부른다). nod = 알아들었다는 끄덕끄덕, nod_fun = 장난스럽게

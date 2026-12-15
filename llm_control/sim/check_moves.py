@@ -11,7 +11,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "sim"), str(ROOT.parent)]  # 마지막은 rebot_moves 가 있는 저장소 맨 위
-import claude_drive as C  # noqa: E402
+import arm_drive as C  # noqa: E402
 from harness import arm_setup as A  # noqa: E402
 from harness.backends import sim  # noqa: E402
 from harness.gravity_b601rs import compensation_torques  # noqa: E402

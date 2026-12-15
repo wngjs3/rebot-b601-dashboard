@@ -1,4 +1,4 @@
-"""위 카메라 화면을 따로 창으로 보여 준다. claude_drive.py serve 가 알아서 띄우고 끌 때 같이 닫는다."""
+"""위 카메라 화면을 따로 창으로 보여 준다. arm_drive.py serve 가 알아서 띄우고 끌 때 같이 닫는다."""
 import os
 import sys
 import time
