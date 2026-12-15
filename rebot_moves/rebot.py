@@ -37,7 +37,20 @@ class RobotError(Exception):
 
 
 def load_moves(path=Path(__file__).with_name("moves.json")):
-    return json.loads(Path(path).read_text(encoding="utf-8"))["moves"]
+    """제스처를 읽고, 이름으로 적힌 조각(use)을 실제 동작으로 펼친다."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    parts = data.get("parts", {})
+    for name, move in data["moves"].items():
+        steps = []
+        for step in move["steps"]:
+            if "use" not in step:
+                steps.append(step)
+            elif step["use"] in parts:
+                steps += parts[step["use"]] * step.get("times", 1)
+            else:
+                raise RobotError(f"{name}: '{step['use']}' 라는 조각이 없습니다. 있는 조각: {', '.join(parts)}")
+        move["steps"] = steps
+    return data["moves"]
 
 
 class Robot:
@@ -88,9 +101,12 @@ class Robot:
             raise RobotError("실물 로봇입니다. 팔이 닿는 곳이 비었는지, 비상 정지를 누를 사람이 있는지 확인한 뒤 confirmed=True 로 부르세요")
         return self._stream(plan, [j["target"] for j in s["joints"]], s["speed"])
 
-    def _plan(self, name, s, home, size, pace, grip):
-        """보낼 목표를 TICK 간격으로 모두 만들어 본다. 한계를 넘으면 시작 전에 거절한다."""
-        joints, now, out = s["joints"], list(home) + [s["joints"][6]["target"]], []
+    def _plan(self, name, s, home, size, pace, grip, start=None, speed=None):
+        """보낼 목표를 TICK 간격으로 모두 만들어 본다. 한계를 넘으면 시작 전에 거절한다.
+
+        start, speed: 움직이던 중에 이어 붙일 때의 자세(도)와 속도(도/초). 멈칫하지 않고 다음 동작으로 넘어간다.
+        """
+        joints, now, out = s["joints"], list(start or list(home) + [s["joints"][6]["target"]]), []
         for step in self.moves[name]["steps"]:
             goal = [h + size * d for h, d in zip(home, step["q"])] + [now[6]]
             if grip and "grip" in step:
@@ -101,11 +117,12 @@ class Robot:
                     raise RobotError(f"{j['name']} 이 {v:.0f}도로 한계 [{j['min']}, {j['max']}] 를 넘어 시작하지 않습니다")
             sec = max(step["t"] / pace, 1.5 * max(abs(a - b) for a, b in zip(goal[:6], now)) / PEAK)
             n = max(1, round(sec / TICK))
+            v = speed or [0.0] * 7
             for k in range(1, n + 1):
                 x = k / n
-                x = 3 * x * x - 2 * x**3  # 부드럽게 출발하고 부드럽게 선다
-                out.append([a + (b - a) * x for a, b in zip(now, goal)])
-            now = goal
+                y, w = 3 * x * x - 2 * x**3, x * (1 - x) ** 2 * n * TICK  # 부드럽게 출발하고 선다. w 는 움직이던 속도를 이어받는 몫
+                out.append([a + (b - a) * y + c * w for a, b, c in zip(now, goal, v)])
+            now, speed = goal, None
         return out
 
     @staticmethod

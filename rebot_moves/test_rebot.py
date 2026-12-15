@@ -1,9 +1,11 @@
 """로봇 없이 하는 점검: python3 test_rebot.py   (가짜 대시보드를 띄워 거절과 손 떼기를 확인한다)"""
 import json
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from live import Live
 from rebot import Robot, RobotError
 
 HOME = [-90.6, 41.0, 49.9, -48.9, 0.8, -0.3, 0]
@@ -41,8 +43,13 @@ class Fake:
                         fake.target[int(i)] = v
                     if len(fake.sent) == 4 and fake.interrupt:
                         fake.interrupt()
+                elif self.path == "/api/pose/initial/go":
+                    fake.target = list(HOME)
+                elif self.path == "/api/hold":
+                    fake.holds += 1
                 self.reply(fake.state())
 
+        self.holds = 0
         self.server = HTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.robot = Robot(f"http://127.0.0.1:{self.server.server_port}", QUICK)
@@ -106,7 +113,55 @@ class Gesture(unittest.TestCase):
                 plan = r._plan(name, f.state(), HOME[:6], size, 1.0, True)
                 fastest = max(abs(a - b) for p, q in zip(plan, plan[1:]) for a, b in zip(p[:6], q)) / 0.05
                 self.assertLess(fastest, 60, name)
-                self.assertEqual([round(v, 1) for v in plan[-1][:6]], HOME[:6], name)
+                if not r.moves[name].get("loop"):  # 되풀이 동작은 다음 동작이나 finish 가 끝낸다
+                    self.assertEqual([round(v, 1) for v in plan[-1][:6]], HOME[:6], name)
+
+    # ---- 실시간으로 끼워 넣기
+    def live(self, mode="sim", **k):
+        f = self.fake(mode)
+        return f, Live(Robot(f.robot.url), **k)
+
+    def test_live_returns_at_once_and_blends_into_the_next(self):
+        f, live = self.live()
+        t = time.monotonic()
+        live.gesture("ack")
+        self.assertLess(time.monotonic() - t, 0.3)
+        time.sleep(0.4)
+        self.assertEqual(live.playing, "ack")
+        live.gesture("think")
+        time.sleep(0.8)
+        live.finish()
+        self.assertIsNone(live.playing)
+        self.assertEqual([round(v, 1) for v in f.target[:6]], HOME[:6])
+        rows = [t["3"] for t in f.sent]
+        v = [(b - a) / 0.05 for a, b in zip(rows, rows[1:])]
+        self.assertLess(max(map(abs, v)), 60)
+        self.assertLess(max(abs(b - a) for a, b in zip(v, v[1:])), 25)  # 이어 붙인 곳에서 덜컥하지 않는다
+
+    def test_live_stop_wins_and_needs_home_to_restart(self):
+        f, live = self.live()
+        live.gesture("think")
+        time.sleep(0.4)
+        live.stop()
+        n = len(f.sent)
+        time.sleep(0.3)
+        self.assertEqual((len(f.sent), f.holds), (n, 1))
+        with self.assertRaisesRegex(RobotError, "정지한 상태"):
+            live.gesture("ack")
+        live.home()
+        live.gesture("ack")
+
+    def test_live_refuses_while_holding_and_without_permission(self):
+        f, live = self.live()
+        state = f.state
+        f.state = lambda: {**state(), "joints": state()["joints"][:6] + [{**state()["joints"][6], "pos": 120}]}
+        with self.assertRaisesRegex(RobotError, "쥐고"):
+            live.gesture("ack")
+        f, live = self.live("real")
+        with self.assertRaisesRegex(RobotError, "허락"):
+            live.gesture("ack")
+        f, live = self.live("real", real_minutes=1)
+        live.gesture("ack")
 
 
 if __name__ == "__main__":

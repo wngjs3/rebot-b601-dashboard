@@ -1,0 +1,106 @@
+"""AI 에이전트(Codex 등)가 로봇 제스처를 도구로 부르게 하는 MCP 서버. 설치할 것 없음.
+
+Codex 에 붙이기:  codex mcp add rebot -- python3 /절대경로/rebot_moves/mcp_server.py --url http://127.0.0.1:8000
+실물 로봇이면 사람이 주변을 확인한 뒤 --real-minutes 30 을 붙인다. 안 붙이면 실물은 움직이지 않는다.
+"""
+import argparse
+import json
+import sys
+import threading
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from live import Live  # noqa: E402
+from rebot import DEFAULT_URL, Robot, RobotError  # noqa: E402
+
+GUIDE = """너는 로봇팔의 두뇌다. 사람 말을 들으면 계획을 세우기 전에 곧바로 robot_gesture 로 먼저 반응한다(보통 ack).
+제스처는 부르자마자 돌아오고 팔은 뒤에서 움직이니, 기다리지 말고 계획을 이어 간다. 계획이 길면 think 를 부른다.
+다음 동작을 부르면 하던 제스처는 알아서 부드럽게 접힌다. 사람이 멈추라고 하면 다른 무엇보다 먼저 robot_stop 을 부른다.
+정지한 뒤에는 사람이 다시 하라고 한 다음에만 robot_home 으로 시작한다."""
+
+
+def obj(**props):
+    return {"type": "object", "properties": props, "required": [k for k, v in props.items() if "default" not in v], "additionalProperties": False}
+
+
+def base_tools(live):
+    when = "\n".join(f"- {n}: {live.robot.moves[n]['meaning']}. {live.robot.moves[n].get('when', '')}" for n in live.names())
+
+    def status(_):
+        s = live.robot.state()
+        doing = live.playing or ("정지함" if live.stopped else "쉬는 중")
+        return f"{s['mode']}, {s['status']}, 지금: {doing}. {live.problem or s['message']}"
+
+    def gesture(a):
+        r = live.gesture(a["name"])
+        return f"{r['started']} 시작" + (", 다음 동작이 올 때까지 되풀이" if r["loop"] else f", {r['seconds']}초") + ". 기다리지 말고 이어 가세요"
+
+    def stop(_):
+        live.stop()
+        return "그 자리에 멈췄습니다"
+
+    def home(_):
+        live.home()
+        return "초기 자세입니다"
+
+    return {
+        "robot_gesture": ("몸짓으로 반응한다. 바로 돌아온다.\n" + when, obj(name={"type": "string", "enum": live.names()}), gesture),
+        "robot_stop": ("즉시 멈춘다. 사람이 멈추라고 하거나 위험해 보이면 먼저 부른다.", obj(), stop),
+        "robot_home": ("초기 자세로 돌아간다. 손끝이 물건 사이에 낮게 있으면 먼저 위로 올린 뒤 부른다.", obj(), home),
+        "robot_status": ("로봇 상태와 지금 하는 동작을 본다.", obj(), status),
+    }
+
+
+def serve(tools, live, guide=GUIDE):
+    """표준 입출력으로 MCP 를 말한다. 부름마다 따로 돌려서, 긴 동작 중에도 정지가 바로 들어온다."""
+    out = threading.Lock()
+
+    def send(msg):
+        with out:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", **msg}, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+
+    def call(i, name, args):
+        try:
+            r = tools[name][2](args)
+            content = r if isinstance(r, list) else [{"type": "text", "text": r}]
+            send({"id": i, "result": {"content": content, "isError": False}})
+        except Exception as e:  # 도구가 실패해도 서버는 살아 있어야 한다. 이유는 AI 에게 그대로 알린다
+            text = str(e) if isinstance(e, RobotError) else f"{type(e).__name__}: {e}"
+            send({"id": i, "result": {"content": [{"type": "text", "text": "하지 못했습니다: " + text}], "isError": True}})
+
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        m = json.loads(line)
+        i, method, p = m.get("id"), m.get("method"), m.get("params") or {}
+        if i is None:
+            continue
+        if method == "initialize":
+            send({"id": i, "result": {"protocolVersion": p.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
+                                      "serverInfo": {"name": "rebot", "version": "1"}, "instructions": guide}})
+        elif method == "ping":
+            send({"id": i, "result": {}})
+        elif method == "tools/list":
+            send({"id": i, "result": {"tools": [{"name": n, "description": d, "inputSchema": s} for n, (d, s, _) in tools.items()]}})
+        elif method == "tools/call" and p.get("name") in tools:
+            threading.Thread(target=call, args=(i, p["name"], p.get("arguments") or {}), daemon=True).start()
+        else:
+            send({"id": i, "error": {"code": -32601, "message": f"없는 기능입니다: {method} {p.get('name', '')}"}})
+    try:  # 에이전트가 먼저 끝나도 팔을 어정쩡한 자세로 두지 않는다. 하던 제스처는 마저 하고, 되풀이 동작은 접는다
+        live.close()
+    except RobotError as e:
+        print(e, file=sys.stderr)
+
+
+def options():
+    p = argparse.ArgumentParser(description="reBot 제스처 MCP 서버")
+    p.add_argument("--url", default=DEFAULT_URL)
+    p.add_argument("--real-minutes", type=float, default=0, help="실물: 사람이 주변을 확인했고 이 시간(분) 동안 허락한다")
+    a = p.parse_args()
+    return Live(Robot(a.url), a.real_minutes)
+
+
+if __name__ == "__main__":
+    arm = options()
+    serve(base_tools(arm), arm)
