@@ -372,18 +372,36 @@ class Edith:
             self._enter("idle")
             self.send("feel", {"mood": "calm"})
 
+    def why_still(self):
+        """지금 부르면 팔이 거절할 까닭. 없으면 None."""
+        if self.live.stopped:
+            return "정지한 상태입니다. 사람이 다시 하라고 해야 움직입니다"
+        if self.picking:
+            return "컵을 집는 중입니다"
+        try:
+            s = self.live.robot.state()
+            if s["status"] != "enabled":
+                return f"팔에 힘이 들어가 있지 않습니다({s['status']}). 사람이 켜야 합니다"
+            self.live._allowed(s)
+        except RobotError as e:
+            return str(e)
+
     def stop(self):
+        """멈춘다. 명령이 로봇에 닿지 않았으면 RobotError 를 낸다."""
+        failed = None
         self.turn += 1  # 막 시작하려던 팔과 말을 먼저 무효로 만든다
         self.phase = "still"  # 다시 하라고 할 때까지 소리도 몸짓도 없다
         try:
             self.live.stop()
             self.arm = "정지함"
         except Exception as e:
-            self.arm = f"정지 명령이 닿지 않음. 비상 정지를 누르세요: {e}"
+            failed = self.arm = f"정지 명령이 닿지 않음. 비상 정지를 누르세요: {e}"
         finally:
             self._hush()
             self.send("feel", {"mood": "calm"})
-        return self.arm
+        if failed:
+            raise RobotError(failed)
+        return "정지함"
 
 
 CONTROL = """<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>이디스 조종판</title>
@@ -479,7 +497,8 @@ def handler(edith):
             try:
                 b = json.loads(raw or b"{}")
                 if self.path == "/act":
-                    return self.out(edith.act(b["mood"], b.get("say"), b.get("move", True)))
+                    r = edith.act(b["mood"], b.get("say"), b.get("move", True))  # 얼굴과 소리가 먼저다
+                    return self.out({**r, "still": edith.why_still() if b.get("check") else None})  # 팔이 못 움직이는 까닭
                 if self.path == "/look":
                     return self.out({"watching": edith.look(b.get("x"), b.get("y") or 0)})
                 if self.path == "/phase":

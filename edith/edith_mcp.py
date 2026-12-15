@@ -45,8 +45,11 @@ class Elsewhere:
 
 
 def act(a):
-    r = call("/act", {"mood": a["mood"], "say": a["say"]})
-    return f"{r['mood']} 표정으로 " + (f"\"{r['say']}\" 라고 말하는 중" if r["say"] else "소리 내는 중") + ". 기다리지 말고 이어 가세요"
+    r = call("/act", {"mood": a["mood"], "say": str(a.get("say") or ""), "check": True})
+    done = f"{r['mood']} 표정으로 " + (f"\"{r['say']}\" 라고 말하는 중" if r["say"] else "소리 내는 중")
+    if r.get("still") and r.get("move"):
+        return f"{done}. 팔은 움직이지 않음: {r['still']}"
+    return done + ". 기다리지 말고 이어 가세요"
 
 
 def status(_):
@@ -56,15 +59,14 @@ def status(_):
 
 def main():
     moods = json.loads((HERE / "moods.json").read_text(encoding="utf-8"))["moods"]
-    try:
-        about = call("/status")["about"]
-    except RobotError as e:
-        about = str(e)
+    # 진행자는 도중에 시뮬레이션에서 실물로 바뀔 수 있어, 지금 무엇에 붙었는지는 여기 적지 않고 edith_status 로 보게 한다
+    about = ("실물이면 진행자가 사람의 허락과 시간을 확인하고, 허락이 없으면 팔을 움직이지 않고 이유를 알려 준다. "
+             "그러니 안전한지 되묻지 말고 부른다. 위험해 보이면 멈춘다.")
     names = [m for m in moods if m not in ("sleep",)]
     when = "\n".join(f"- {m}: {moods[m]['label']}. {moods[m].get('when', '')}" for m in names)
     rebot_mcp.serve({
         "edith": ("사람에게 반응한다. 얼굴, 목소리, 팔이 함께 움직이고 바로 돌아온다. 사람이 말을 걸면 글로 답하기 전에 먼저 부른다. " + about + "\nmood:\n" + when,
-                  obj(mood={"type": "string", "enum": names}, say={"type": "string", "description": "빈 글로 둔다. 소리는 기분에 맞춰 저절로 난다"}), act),
+                  {**obj(mood={"type": "string", "enum": names}, say={"type": "string", "description": "빈 글로 둔다. 소리는 기분에 맞춰 저절로 난다"}), "required": ["mood"]}, act),
         "edith_cup": ("정해진 자리의 컵을 집어 2초 들었다가 내려놓는다. 얼굴도 함께 바뀌고 바로 돌아온다(동작은 40초쯤). 사람이 컵을 집어 달라고 분명히 말했을 때만 한 번 부른다. "
                       "정말 들었는지는 알 수 없으니 성공했다고 하지 않는다.", obj(), lambda _: call("/cup", {})["ok"]),
         "edith_stop": ("팔을 즉시 멈춘다. 사람이 멈추라고 하거나 위험해 보이면 먼저 부른다.", obj(), lambda _: call("/stop", {})["ok"]),
