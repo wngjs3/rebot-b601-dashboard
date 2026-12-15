@@ -16,8 +16,8 @@ HOT, RATE, OPEN, CLOSE = 72, 27.0, 90, 15  # 도, 도/초, %, %. 30% 이상은 �
 
 
 class Cup:
-    def __init__(self, robot):
-        self.r, self.at = robot, (0.0, 277.0, 221.0)
+    def __init__(self, robot, stopped=lambda: False):
+        self.r, self.at, self.stopped = robot, (0.0, 277.0, 221.0), stopped
 
     def send(self, goal, rate):
         s = self.r.state()
@@ -28,6 +28,8 @@ class Cup:
                 raise RobotError(f"{j['name']} 이 한계를 넘습니다")
         start, n = sent[:], max(1, math.ceil(max(abs(a - b) for a, b in zip(goal, sent)) / rate / TICK))
         for k in range(1, n + 1):
+            if self.stopped():
+                raise RobotError("정지했습니다")
             s = self.r._watch(sent)
             if max(j.get("temp") or 0 for j in s["joints"]) >= HOT:
                 self.r.hold()
@@ -60,6 +62,23 @@ class Cup:
         time.sleep(0.5)
 
 
+    def rest(self, sec):
+        end = time.monotonic() + sec
+        while time.monotonic() < end:
+            if self.stopped():
+                raise RobotError("정지했습니다")
+            time.sleep(0.05)
+
+    def pick(self, far=430, az=2, hold=2, tell=lambda text: None):
+        """대기 자세에서 시작해 컵을 집어 들었다가 내려놓고 물러난다."""
+        for text, act in (("벌리고 내려가기", lambda: (self.grip(OPEN), self.go(az, far - 120, 160), self.go(az, far - 120, 118))),
+                          ("감싸기", lambda: self.go(az, far, 118)), ("집기", lambda: self.grip(CLOSE)), ("들기", lambda: self.go(az, far, 200)),
+                          ("들고 있기", lambda: self.rest(hold)), ("내려놓기", lambda: self.go(az, far, 118)), ("놓기", lambda: self.grip(OPEN)),
+                          ("물러나기", lambda: (self.go(az, far - 110, 125), self.go(az, far - 130, 180)))):
+            tell(text)
+            act()
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--url", default=DEFAULT_URL)
@@ -72,13 +91,7 @@ def main():
         raise RobotError("far 는 380~480, az 는 -15~15, hold 는 0~5 안에서만 됩니다")
     r = Robot(a.url)
     print(r.ready(confirmed=a.confirmed), flush=True)
-    c = Cup(r)
-    for text, act in (("벌리고 내려가기", lambda: (c.grip(OPEN), c.go(a.az, a.far - 120, 160), c.go(a.az, a.far - 120, 118))),
-                      ("감싸기", lambda: c.go(a.az, a.far, 118)), ("집기", lambda: c.grip(CLOSE)), ("들기", lambda: c.go(a.az, a.far, 200)),
-                      ("들고 있기", lambda: time.sleep(a.hold)), ("내려놓기", lambda: c.go(a.az, a.far, 118)), ("놓기", lambda: c.grip(OPEN)),
-                      ("물러나기", lambda: (c.go(a.az, a.far - 110, 125), c.go(a.az, a.far - 130, 180)))):
-        print(text, flush=True)
-        act()
+    Cup(r).pick(a.far, a.az, a.hold, lambda text: print(text, flush=True))
     print(r.off(confirmed=True))  # 시작할 때 확인한 범위 안에서 접는다
 
 

@@ -29,6 +29,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "rebot_moves"))
+from cup_auto import Cup  # noqa: E402
 from live import Live  # noqa: E402
 from mcp_server import situation  # noqa: E402
 from rebot import Robot, RobotError  # noqa: E402
@@ -52,6 +53,7 @@ class Edith:
         self.said, self.voice_lock = {}, threading.Lock()
         threading.Thread(target=self._warm_up, daemon=True).start()
         threading.Thread(target=self._alive, daemon=True).start()
+        self.picking = False  # 컵을 집는 동안 팔은 다른 몸짓을 하지 않는다
         self.seen = {}  # 얼굴을 띄운 기기가 알려 온 값
 
     def send(self, event, data):
@@ -191,7 +193,7 @@ class Edith:
 
     def _arm(self, turn, name, mood, loop, track):
         time.sleep(ARM_AFTER)
-        if turn != self.turn:
+        if turn != self.turn or self.picking:
             return
         try:
             for _ in range(60):  # 앞 동작이 막 멎는 중이면 잠깐 기다린다
@@ -287,8 +289,62 @@ class Edith:
         top = max(loud or [1]) or 1
         return [round(min(1.0, (v / top) ** 0.7), 2) if v > top * 0.06 else 0 for v in loud], len(data) / rate
 
+    def cup(self):
+        """정해진 자리의 컵을 집어 들었다가 내려놓는다. 바로 돌아온다. 정말 들렸는지는 알 수 없어서 성공했다고 하지 않는다."""
+        with self.stage:
+            if self.picking:
+                raise RobotError("이미 컵을 집는 중입니다")
+            self.picking = True
+        try:
+            if self.live.stopped:
+                raise RobotError("정지한 상태입니다. 사람이 다시 하라고 하면 home 을 먼저 부르세요")
+            self.live.finish()
+            robot = self.live.robot
+            s = robot.state()
+            self.live._allowed(s)
+            hot = max(j.get("temp") or 0 for j in s["joints"])
+            if hot >= 64:
+                raise RobotError(f"모터가 {hot:.0f}도라 컵을 집지 않습니다. 접어서 식혀야 합니다")
+            robot._ready(s, robot.initial())
+        except BaseException:
+            self.picking = False
+            raise
+        threading.Thread(target=self._cup, daemon=True).start()
+        return "컵을 집으러 갑니다. 40초쯤 걸립니다"
+
+    def _cup(self):
+        robot, speed = self.live.robot, None
+        faces = {"벌리고 내려가기": "ok", "집기": "listen", "들고 있기": "giggle", "놓기": "listen"}
+
+        def tell(text):
+            self.arm = f"컵: {text}"
+            if text in faces and not self.live.stopped:
+                self.act(faces[text], "", move=False)
+
+        try:
+            speed = robot.state()["speed"]
+            c = Cup(robot, lambda: self.live.stopped)
+            c.pick(tell=tell)
+            c.send(robot.initial(), 20)
+            self.arm = "컵 동작을 마침. 들렸는지는 사람이 본다"
+            self.act("done", "", move=False)
+        except RobotError as e:
+            self.arm = f"컵: 멈춤. {e}"
+            print("팔:", self.arm, flush=True)
+            if not self.live.stopped:
+                self.act("sad", "", move=False)
+        finally:
+            self.picking = False
+            if speed and not self.live.stopped:
+                try:
+                    robot._call("/api/speed", {"speed": speed})
+                except RobotError:
+                    pass
+
     def off(self):
         """잘 자라고 인사하고, 팔을 접은 것을 확인한 뒤 토크를 끈다."""
+        if self.picking:
+            raise RobotError("컵을 집는 중입니다. 먼저 멈추거나 끝나기를 기다리세요")
         turn = self._enter("still")
         self.arm = self.live.off()  # 접지 못하면 여기서 이유와 함께 끝난다. 끄지 않았는데 잘 자라고 하지 않는다
         self.phase = "sleep"
@@ -321,10 +377,10 @@ button{font:inherit;padding:14px 8px;border:1px solid #bbb;border-radius:8px;bac
 #g{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin:16px 0}#stop{width:100%;background:#c81e1e;color:#fff;border:0;font-weight:600;font-size:20px}#stop:hover{background:#a81616}
 input{font:inherit;padding:12px;border:1px solid #bbb;border-radius:8px;width:100%;box-sizing:border-box}#s{color:#444;min-height:3em}iframe{width:100%;aspect-ratio:896/414;border:0;border-radius:12px;background:#000}</style>
 <iframe src="/" title="얼굴 미리 보기"></iframe><p><button id="stop">멈춰 (스페이스)</button></p>
-<label for="t">할 말 (비우면 기분에 맞는 말)</label><input id="t"><div id="g"></div><button id="home">대기 자세로</button> <button id="off">잘 자 (접고 끄기)</button> <label><input id="arm" type="checkbox" checked style="width:auto"> 팔도 움직이기</label><p id="s" role="status"></p>
+<label for="t">할 말 (비우면 기분에 맞는 말)</label><input id="t"><div id="g"></div><button id="cup">컵 집기</button> <button id="home">대기 자세로</button> <button id="off">잘 자 (접고 끄기)</button> <label><input id="arm" type="checkbox" checked style="width:auto"> 팔도 움직이기</label><p id="s" role="status"></p>
 <script>const $=i=>document.getElementById(i),post=(p,b)=>fetch(p,{method:'POST',body:JSON.stringify(b||{})}).then(r=>r.json()).then(j=>$('s').textContent=j.error||j.ok||JSON.stringify(j));
 const keys='1234567890qwertyuiop';fetch('status').then(r=>r.json()).then(s=>Object.entries(s.moods).filter(([k])=>k!='calm').forEach(([k,l],i)=>{const b=document.createElement('button');b.textContent=(keys[i]||'')+' '+l;b.onclick=()=>post('act',{mood:k,say:$('t').value||null,move:$('arm').checked});$('g').append(b);b.dataset.k=keys[i]}));
-$('stop').onclick=()=>post('stop');$('home').onclick=()=>post('home');$('off').onclick=()=>post('off');
+$('stop').onclick=()=>post('stop');$('cup').onclick=()=>post('cup');$('home').onclick=()=>post('home');$('off').onclick=()=>post('off');
 addEventListener('keydown',e=>{if(e.target==$('t'))return;if(e.code=='Space'){e.preventDefault();post('stop')}else document.querySelector(`[data-k="${CSS.escape(e.key)}"]`)?.click()});
 setInterval(()=>fetch('status').then(r=>r.json()).then(s=>document.title=`이디스 (얼굴 ${s.faces}) 팔: ${s.arm}`),1500)</script></html>"""
 
@@ -411,11 +467,15 @@ def handler(edith):
                     return self.out(edith.act(b["mood"], b.get("say"), b.get("move", True)))
                 if self.path == "/phase":
                     return self.out({"phase": edith.hear(b["phase"], b.get("level", 0), b.get("move", False))})
+                if self.path == "/cup":
+                    return self.out({"ok": edith.cup()})
                 if self.path == "/stop":
                     return self.out({"ok": edith.stop()})
                 if self.path == "/off":
                     return self.out({"ok": edith.off()})
                 if self.path == "/home":
+                    if edith.picking:
+                        raise RobotError("컵을 집는 중입니다. 먼저 멈추세요")
                     edith.live.home()
                     edith.wake_up()
                     return self.out({"ok": "대기 자세입니다"})
