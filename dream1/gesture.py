@@ -29,11 +29,12 @@ def load(path):
 
 
 def play(gesture, send, now, max_step=0.03, realtime=True):
-    """지금 자세에서 첫 줄까지 천천히 맞춘 뒤(한 줄에 max_step 이하) 녹화한 줄을 같은 빠르기로 보낸다."""
+    """지금 자세에서 첫 줄까지 부드럽게 맞춘 뒤(한 줄에 max_step 이하) 녹화한 줄을 같은 빠르기로 보낸다."""
     rows = np.array(gesture["rows"])
     gap = rows[0] - np.asarray(now, float)
-    n = int(np.ceil(np.abs(gap).max() / max_step))
-    ramp = [rows[0] - gap * (1 - (i + 1) / n) for i in range(n)]
+    n = int(np.ceil(1.875 * np.abs(gap).max() / max_step))  # 1.875: 아래 곡선에서 가장 빠른 순간의 배수
+    s = np.arange(1, n + 1) / max(n, 1)
+    ramp = [rows[0] - gap * (1 - k) for k in 10 * s**3 - 15 * s**4 + 6 * s**5]  # 천천히 출발해 천천히 멈춘다
     for row in [*ramp, *rows]:
         t = time.monotonic()
         send(row)
