@@ -32,13 +32,24 @@ sys.path.insert(0, str(HERE.parent / "rebot_moves"))
 from cup_auto import Cup  # noqa: E402
 from live import Live  # noqa: E402
 from mcp_server import situation  # noqa: E402
-from rebot import Robot, RobotError  # noqa: E402
+from rebot import REAL_SIZE, Robot, RobotError  # noqa: E402
 
 STEP = 0.03          # 초. 입 모양을 바꾸는 간격
 RATE = 22050
 WATCH_MORE = 4  # 초. 반응이 끝난 뒤에도 잠깐 더 쳐다본다
 THINK_MAX, LISTEN_MAX = 40, 15  # 초. 답이 안 오면 이만큼만 기다리고 평소로 돌아간다
+TURN = 28.0  # 도. 얼굴이 사진 끝에 있을 때 고개를 돌리는 만큼
 ARM_AFTER = 0.12     # 초. 얼굴이 먼저, 팔은 조금 뒤에
+
+# 할 일이 없을 때 팔이 혼자 하는 작은 몸짓. 대기 자세에서 벗어나는 각도이고 늘 대기 자세로 돌아온다
+IDLE = {"idle_breath": [(1.6, [0, 3, 4, 7, 0, 0]), (1.6, [0] * 6), (1.6, [0, 3, 4, 7, 0, 0]), (1.6, [0] * 6)],
+        "idle_look": [(1.0, [10, 0, 0, 4, -10, 0]), (0.7, [10, 0, 0, 4, -10, 0]), (1.5, [-10, 0, 0, 4, 10, 0]), (0.7, [-10, 0, 0, 4, 10, 0]), (1.0, [0] * 6)],
+        "idle_tilt": [(0.9, [0, 3, 4, 9, 0, 16]), (0.9, [0, 3, 4, 9, 0, 16]), (1.1, [0] * 6)],
+        "idle_sway": [(0.9, [5, 0, 0, 0, -5, 9]), (1.2, [-5, 0, 0, 0, 5, -9]), (1.2, [5, 0, 0, 0, -5, 9]), (1.0, [0] * 6)]}
+
+# --look-around: 고개를 들고 크게 두리번거린다. 각도는 크기(REBOT_SIZE)와 상관없이 그대로다. (초, 돌리기, 들기, 갸웃)
+LOOK = {"look_a": [(1.0, 0, 32, 0), (0.8, 30, 34, 6), (0.7, 30, 34, 6), (1.3, -30, 34, -6), (0.7, -30, 34, -6), (0.7, -14, 46, 0), (0.5, -14, 46, 0), (0.8, 12, 30, 14), (0.6, 12, 30, 14), (1.0, 0, 0, 0)],
+        "look_b": [(1.0, -20, 30, 0), (0.6, -20, 30, -12), (0.5, -32, 38, -4), (0.6, -32, 38, -4), (1.4, 32, 38, 4), (0.5, 32, 38, 4), (0.5, 22, 22, 12), (0.6, 22, 22, 12), (0.8, 0, 44, 0), (0.5, 0, 44, 0), (1.0, 0, 0, 0)]}
 
 
 class Edith:
@@ -48,6 +59,9 @@ class Edith:
         self.watch, self.gaze = 0.0, None  # 언제까지 사람을 쳐다볼지, 지금 보는 쪽
         self.stage, self.phase, self.since, self.next, self.last = threading.RLock(), "idle", 0.0, time.monotonic() + 5, ""
         self.live = Live(Robot(robot_url), real_minutes)
+        self.live.robot.moves.update({k: {"meaning": "", "steps": [{"t": t, "q": q} for t, q in v]} for k, v in IDLE.items()})
+        self.live.robot.moves.update({k: {"meaning": "", "steps": [{"t": t, "q": [0] * 6, "base": [y * 0.6, 0, 0, u, -y * 0.4, k2]} for t, y, u, k2 in v]} for k, v in LOOK.items()})
+        self.idle_arm, self.fidget, self.tracker, self.habits, self.pause = True, "", None, list(IDLE), (4, 7)
         self.voice, self.speaker, self.player = voice, speaker, None
         self.sound, self.until = threading.Lock(), 0.0  # 소리는 한 번에 하나, 표정을 언제까지 둘지
         self.faces, self.lock, self.turn = set(), threading.Lock(), 0
@@ -56,6 +70,7 @@ class Edith:
         threading.Thread(target=self._warm_up, daemon=True).start()
         threading.Thread(target=self._alive, daemon=True).start()
         self.picking = False  # 컵을 집는 동안 팔은 다른 몸짓을 하지 않는다
+        self.looked = self.met = 0.0  # 카메라 쪽이 마지막으로 알려 온 때, 사람 얼굴이 마지막으로 보인 때
         self.seen = {}  # 얼굴을 띄운 기기가 알려 온 값
 
     def send(self, event, data):
@@ -116,14 +131,24 @@ class Edith:
             turn = self._enter(phase)
             self.next = self.since + 1.0
             self._show(turn, "hear" if phase == "listen" else "got", "hear" if phase == "listen" else "got")
-        if phase == "listen" and move:
+        if phase == "listen" and move and time.monotonic() - self.met < 1.5:  # 얼굴이 보이면 그쪽으로 고개를 들고 따라간다
+            threading.Thread(target=self._track, daemon=True).start()
+        elif phase == "listen" and move:
             threading.Thread(target=self._arm, args=(turn, "curious", "hear", False, self._beat("curious")[1]), daemon=True).start()
         elif phase == "listen" or self.live.playing == "think":  # 듣는 동작은 끊지 않고 마저 하게 둔다
             threading.Thread(target=self._rest, daemon=True).start()
         return self.phase
 
+    def alone(self):
+        """카메라가 보고 있는데 사람 얼굴이 안 보인다. 카메라 쪽이 꺼져 있으면 알 수 없으니 아니라고 한다."""
+        now = time.monotonic()
+        return now - self.looked < 2 and now - self.met > 2.5
+
     def look(self, x, y=0.0):
         """카메라가 알려 준 사람 쪽. 부른 뒤부터 반응이 끝나고 조금 더까지만 쳐다본다."""
+        self.looked = time.monotonic()
+        if x is not None:
+            self.met = self.looked
         watch = self.phase in ("listen", "think", "react") or self.phase == "idle" and time.monotonic() < self.watch
         if self.phase in ("listen", "think", "react"):
             self.watch = time.monotonic() + WATCH_MORE
@@ -151,7 +176,7 @@ class Edith:
         return self.last
 
     def _alive(self):
-        """할 일이 없거나 아스트라를 기다리는 동안에도 얼굴과 소리를 살려 둔다. 팔은 움직이지 않는다."""
+        """할 일이 없거나 아스트라를 기다리는 동안에도 얼굴과 소리를 살려 둔다. 평소에는 팔도 작게 움직인다."""
         back = 0.0
         while True:
             time.sleep(0.05)
@@ -178,9 +203,55 @@ class Edith:
                         self.send("feel", {"mood": "calm"})
                 elif self.phase == "idle":
                     self._show(self.turn, self._pick("peek"), self._tune("peep"))
-                    back, self.next = now + 2.4, now + random.uniform(6, 12)
+                    back, self.next = now + 2.4, now + random.uniform(*self.pause)
+                    if self.idle_arm and not self.picking and not self.live.playing and not self.live.stopped:
+                        threading.Thread(target=self._fidget, args=(self.turn, self.last), daemon=True).start()
                 else:
                     self.next = now + 1
+
+    def _fidget(self, turn, mood):
+        name = self.fidget = random.choice([k for k in self.habits if k != self.fidget])
+        try:
+            if turn == self.turn and not self.picking:
+                t = self.live.gesture(name)["seconds"]
+                self.send("move", {"mood": mood, "seconds": t, "track": self._beat(name)[1], "loop": False})
+        except RobotError:
+            pass  # 팔이 꺼졌거나 허락이 없으면 얼굴만 살아 있는다
+
+    def _track(self):
+        """듣고 생각하는 동안 팔이 얼굴 쪽으로 고개를 들고 따라간다. 앞으로 내밀지 않고 돌리고 들기만 한다."""
+        me = self.tracker = object()
+        aim, sent, at = None, None, 0.0
+        try:
+            size = REAL_SIZE if self.live.robot.state()["mode"] != "sim" else 1.0
+            while True:
+                with self.stage:
+                    if me is not self.tracker or self.phase not in ("listen", "think") or self.picking or self.live.stopped:
+                        break
+                    if self.gaze or aim is None:
+                        x, y = self.gaze or (0.0, 0.0)
+                        want = (max(-TURN, min(TURN, x * TURN)), max(14.0, min(38.0, 28.0 - 14.0 * y)))
+                        aim = want if aim is None else tuple(a + (w - a) * 0.5 for a, w in zip(aim, want))  # 튀는 값에 홱 돌지 않게
+                    now = time.monotonic()
+                    if sent is None or now - at > 2.0 or max(abs(a - b) for a, b in zip(aim, sent)) > 3:
+                        yaw, up = aim
+                        q = [v / size for v in (yaw * 0.6, 0, 0, up, -yaw * 0.4, 5)]
+                        self.live.robot.moves["gaze"] = {"meaning": "", "steps": [{"t": t, "q": v} for t, v in ((0.4, q), (3.0, q), (0.9, [0] * 6))]}
+                        self.live.gesture("gaze")
+                        self.arm, sent, at = "gaze", aim, now
+                time.sleep(0.2)
+            if me is self.tracker and self.phase in ("idle", "react") and self.live.playing == "gaze":
+                self.live.finish()
+        except RobotError as e:
+            self.arm = f"못 함: {e}"
+            print("팔:", e, flush=True)
+
+    def _settle(self, sec=12):
+        """혼자 하던 몸짓을 접고 팔이 멎기를 기다린다."""
+        self.live.finish()
+        end = time.monotonic() + sec
+        while time.monotonic() < end and not self.live.stopped and (self.live.playing or self.live.robot.state()["moving"]):
+            time.sleep(0.05)
 
     def _hush(self):
         """하던 말을 멈춘다."""
@@ -202,7 +273,7 @@ class Edith:
         steps = self.live.robot.moves[name]["steps"]
         total, t, grip, track = sum(s["t"] for s in steps), 0.0, 0.0, []
         for s in steps:
-            t, q, grip = t + s["t"], s["q"], s.get("grip", grip)
+            t, q, grip = t + s["t"], [a + b for a, b in zip(s["q"], s.get("base", [0] * 6))], s.get("grip", grip)
             track.append([round(t / total, 3), round((q[0] - q[4]) / 48, 2), round(-q[3] / 60, 2), round(q[5] * 0.6, 1), grip])
         return round(total, 2), track
 
@@ -313,7 +384,7 @@ class Edith:
         try:
             if self.live.stopped:
                 raise RobotError("정지한 상태입니다. 사람이 다시 하라고 하면 home 을 먼저 부르세요")
-            self.live.finish()
+            self._settle()
             robot = self.live.robot
             s = robot.state()
             self.live._allowed(s)
@@ -361,6 +432,7 @@ class Edith:
         if self.picking:
             raise RobotError("컵을 집는 중입니다. 먼저 멈추거나 끝나기를 기다리세요")
         turn = self._enter("still")
+        self._settle()
         self.arm = self.live.off()  # 접지 못하면 여기서 이유와 함께 끝난다. 끄지 않았는데 잘 자라고 하지 않는다
         self.phase = "sleep"
         self.send("feel", {"mood": "sleep"})
@@ -458,7 +530,7 @@ def handler(edith):
             if self.here() and path == "/control":
                 return self.out(CONTROL.encode(), "text/html; charset=utf-8")
             if self.here() and path == "/status":
-                return self.out({"moods": {k: m["label"] for k, m in edith.moods.items()}, "faces": len(edith.faces), "seen": edith.seen, "about": situation(edith.live), "arm": edith.arm, "phase": edith.phase})
+                return self.out({"moods": {k: m["label"] for k, m in edith.moods.items()}, "faces": len(edith.faces), "seen": edith.seen, "about": situation(edith.live), "arm": edith.arm, "phase": edith.phase, "face": not edith.alone()})
             self.out({"error": "없는 주소이거나 이 컴퓨터에서만 쓸 수 있습니다"}, code=404)
 
         def events(self):
@@ -502,7 +574,7 @@ def handler(edith):
                 if self.path == "/look":
                     return self.out({"watching": edith.look(b.get("x"), b.get("y") or 0)})
                 if self.path == "/phase":
-                    return self.out({"phase": edith.hear(b["phase"], b.get("level", 0), b.get("move", False))})
+                    return self.out({"phase": edith.hear(b["phase"], b.get("level", 0), b.get("move") == "always" or b.get("move", False) and not edith.alone())})
                 if self.path == "/cup":
                     return self.out({"ok": edith.cup()})
                 if self.path == "/stop":
@@ -538,10 +610,15 @@ def main():
     p.add_argument("--port", type=int, default=8090)
     p.add_argument("--robot", default="http://127.0.0.1:8001")
     p.add_argument("--real-minutes", type=float, default=0, help="실물: 사람이 주변을 확인했고 이 시간(분) 동안 허락한다")
+    p.add_argument("--look-around", action="store_true", help="평소에 고개를 들고 크게 두리번거린다")
+    p.add_argument("--still", action="store_true", help="평소에는 팔을 움직이지 않는다(얼굴과 소리만)")
     p.add_argument("--voice", default="beep", help="beep 은 기계 소리만. Yuna 처럼 맥 목소리 이름을 주면 말도 한다")
     p.add_argument("--speaker", choices=["phone", "mac"], default="phone", help="목소리를 낼 곳")
     a = p.parse_args()
     edith = Edith(a.robot, a.real_minutes, a.voice, a.speaker)
+    edith.idle_arm = not a.still
+    if a.look_around:
+        edith.habits, edith.pause = list(LOOK), (2, 4)
     server = ThreadingHTTPServer(("0.0.0.0", a.port), handler(edith))
     server.daemon_threads = True
 

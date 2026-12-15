@@ -32,6 +32,12 @@ def hottest(s):
     return j["temp"] or 0, j["name"]
 
 
+def picking():
+    """컵을 다루는 중이면 접지 않는다. 컵 동작은 72도에서 스스로 멈춘다."""
+    return str(json.load(urllib.request.urlopen(EDITH + "/status", timeout=3))["arm"]).startswith("컵: ") and not str(
+        json.load(urllib.request.urlopen(EDITH + "/status", timeout=3))["arm"]).startswith("컵: 멈춤")
+
+
 def fold(why):
     print(f"{why}. 접고 끕니다", flush=True)
     for _ in range(4):
@@ -74,7 +80,7 @@ try:
     if heat > HOT:
         fold("너무 뜨겁습니다")
         sys.exit(1)
-    for mood in ("listen", "highfive"):
+    for mood in () if "--quick" in sys.argv else ("listen", "highfive"):  # --quick: 시험 동작을 건너뛴다
         one(mood)
         time.sleep(1.5)
     print("음성으로 불러도 됩니다", flush=True)
@@ -85,6 +91,9 @@ try:
         heat, name = hottest(s)
         if int(time.monotonic() - start) % 20 == 0:
             print(time.strftime("%H:%M:%S"), name, heat, flush=True)
+        if (heat > HOT or time.monotonic() - start > MINUTES * 60 - 40) and picking():
+            time.sleep(1)
+            continue
         if heat > HOT:
             fold(f"{name} 이 {heat}도입니다")
             break

@@ -11,6 +11,7 @@ import threading
 import time
 
 REAL_SKIP = set(filter(None, os.environ.get("REBOT_SKIP", "").split(",")))  # 실물에서 뺄 제스처
+REAL_SOFT = set(filter(None, os.environ.get("REBOT_SOFT", "").split(",")))  # 실물에서 더 작고 느리게 할 제스처. 팔 끝에 단 폰이 흔들리지 않게
 
 from rebot import REAL_PACE, REAL_SIZE, TICK, Robot, RobotError, move_body, ratio
 
@@ -142,6 +143,8 @@ class Live:
                 self.robot._ready(s, home)  # 초기 자세가 아니면 거절
             real = s["mode"] != "sim"
             size, pace = (REAL_SIZE, REAL_PACE) if real else (1.0, 1.0)
+            if real and name in REAL_SOFT:
+                size, pace = size * 0.6, pace * 0.8
             start, speed = (self.now, self.speed) if self.playing else (None, None)
             plan = self.robot._plan(name, s, home, size, pace, not real, start, speed)
             loop = time.monotonic() + LOOP_MAX if self.robot.moves[name].get("loop") else 0
