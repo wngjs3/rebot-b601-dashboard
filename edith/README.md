@@ -33,9 +33,10 @@
 
 "헤이 더미, 춤춰 줘"처럼 부른다. 이름만 부르면 듣는 동작을 하고 8초 동안 이어지는 말을 기다린다. "멈춰"는 부르지 않아도 바로 정지로 간다. 키는 `s` 정지, `h` 다시 시작, `q` 끝내기.
 
-- 받아쓰기는 맥 안에서 한다(faster-whisper). 부르지 않은 말은 버리고, 부른 말만 글로 바꿔 아스트라에 보낸다.
+- 받아쓰기는 맥 안에서 한다(faster-whisper). 부르지 않은 말은 버리고, 부른 말만 글로 바꿔 두뇌(AI)에 보낸다.
+- 두뇌는 둘 중 하나를 고른다. 기본은 Codex의 아스트라이고, `./edith/listen.sh --brain claude` 로 켜면 Claude를 쓴다. 고른 쪽의 CLI(`codex` 또는 `claude`)를 설치하고 로그인해 두어야 한다. 모델은 `--model` 로 바꾼다.
 - 필요한 것: `pip install faster-whisper`, `brew install sox`, 터미널의 마이크 권한
-- 아스트라를 기다리는 동안의 얼굴과 소리는 진행자가 스스로 낸다(`POST /phase`: listen, level, think, idle). 팔은 듣는 동작과 진짜 반응에만 움직인다.
+- 두뇌를 기다리는 동안의 얼굴과 소리는 진행자가 스스로 낸다(`POST /phase`: listen, level, think, idle). 팔은 듣는 동작과 진짜 반응에만 움직인다.
 
 에이전트 없이 눌러 보려면 맥에서 `http://127.0.0.1:8090/control` 을 연다.
 
